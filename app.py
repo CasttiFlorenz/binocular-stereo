@@ -207,6 +207,21 @@ class App(QWidget):
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
         self.stereo_table = self.result_table(("指标", "结果"))
         form.addRow(self.stereo_table)
+        rect_controls = QHBoxLayout()
+        self.previous_rect = QPushButton("← 上一对")
+        self.next_rect = QPushButton("下一对 →")
+        self.rect_pair = QComboBox()
+        self.rect_mode = QComboBox()
+        self.rect_mode.addItems(["校正后 · 含参考线", "原始图对"])
+        for widget in (self.previous_rect, self.rect_pair, self.next_rect, self.rect_mode):
+            rect_controls.addWidget(widget)
+            widget.setEnabled(False)
+        self.previous_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()-1))
+        self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
+        self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
+        self.rect_mode.currentIndexChanged.connect(self.show_rect_pair)
+        form.addRow("查看图对", rect_controls)
+        self.rect_caption = self.text_row(form)
         self.rect_preview = self.preview_row(form)
 
         form = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
@@ -355,6 +370,7 @@ class App(QWidget):
             self.load_mono_results()
             self.mono_table.hide()
             self.stereo_table.hide()
+            self.reset_rect_browser()
             for label in (self.mono_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
             self.pair_index = 0
@@ -399,6 +415,7 @@ class App(QWidget):
             self.result_pattern = pattern
             self.model = self.output = None
             self.stereo_table.hide()
+            self.reset_rect_browser()
             for label in (self.rect_preview, self.depth_preview):
                 label.clear()
             self.mono_info.clear()
@@ -491,15 +508,8 @@ class App(QWidget):
                                 if self.pending_mono is not None else "请先完成单目标定。")
             return
 
-        def work():
-            model = core.stereo(self.mono)
-            sample = np.hstack(core.rectify([core.read(p) for p in self.data[0]], model))
-            for row in range(80, sample.shape[0], 80):
-                cv.line(sample, (0, row), (sample.shape[1]-1, row), (0, 240, 130), 2)
-            return model, sample
-
-        def done(value):
-            self.model, sample = value
+        def done(model):
+            self.model = model
             self.output = None
             self.depth_preview.clear()
             m = self.model
@@ -513,9 +523,47 @@ class App(QWidget):
                 ("标定图校正后纵差 P95（px）", f"{m['vertical']:.3f}"),
                 ("平移 Tx, Ty, Tz（mm）", ", ".join(f"{v:+.3f}" for v in m["t"].ravel())),
             ])
-            self.show_image(self.rect_preview, sample)
+            self.rect_pair.blockSignals(True)
+            self.rect_pair.clear()
+            for index, (left, _) in enumerate(self.data, start=1):
+                self.rect_pair.addItem(f"编号 {left.stem} · {index} / {len(self.data)}")
+            self.rect_mode.setCurrentIndex(0)
+            self.rect_pair.blockSignals(False)
+            self.rect_pair.setEnabled(True)
+            self.rect_mode.setEnabled(True)
+            self.show_rect_pair()
 
-        self.run(work, done)
+        self.run(lambda: core.stereo(self.mono), done)
+
+    def reset_rect_browser(self):
+        self.rect_pair.clear()
+        self.rect_caption.clear()
+        for widget in (self.previous_rect, self.next_rect, self.rect_pair, self.rect_mode):
+            widget.setEnabled(False)
+
+    def show_rect_pair(self):
+        index = self.rect_pair.currentIndex()
+        if self.model is None or index < 0:
+            return
+        self.previous_rect.setEnabled(index > 0)
+        self.next_rect.setEnabled(index + 1 < self.rect_pair.count())
+        paths = self.data[index]
+        calibrated = self.rect_mode.currentIndex() == 0
+        try:
+            images = [core.read(path) for path in paths]
+            if calibrated:
+                images = core.rectify(images, self.model)
+            preview = np.hstack(images)
+        except (OSError, ValueError, cv.error) as error:
+            self.rect_preview.clear()
+            self.rect_caption.setText(str(error))
+            return
+        if calibrated:
+            for row in range(80, preview.shape[0], 80):
+                cv.line(preview, (0, row), (preview.shape[1]-1, row), (0, 240, 130), 2)
+        caption = "绿色参考线用于对照对应点的高度。" if calibrated else "原始画面，尚未去畸变或对齐。"
+        self.rect_caption.setText(f"Left · {paths[0].name}    |    Right · {paths[1].name}\n{caption}")
+        self.show_image(self.rect_preview, preview, 250)
 
     def calculate(self):
         if self.model is None:
