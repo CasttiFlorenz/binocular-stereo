@@ -31,13 +31,13 @@ class DepthPage:
         controls.addWidget(QLabel("左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放"), 1)
         reset = QPushButton("重置视角")
         controls.addWidget(reset)
-        workspace.addRow(controls)
+        workspace.addLayout(controls)
         self.depth_preview = ImagePreview("深度图")
         self.cloud_preview = PointCloudView()
         self.cloud_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         reset.clicked.connect(self.cloud_preview.reset_view)
         form.addRow(self.depth_preview)
-        workspace.addRow(self.cloud_preview)
+        workspace.addWidget(self.cloud_preview, 1)
 
     def choose_capture_pair(self):
         selected = QFileDialog.getExistingDirectory(self, "选择含左右照片的文件夹", str(self.capture_dir))

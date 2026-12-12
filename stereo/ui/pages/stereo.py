@@ -25,7 +25,7 @@ class StereoPage:
         self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
         self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
         self.rect_mode.currentIndexChanged.connect(self.show_rect_pair)
-        workspace.addRow(rect_controls)
+        workspace.addLayout(rect_controls)
         self.rect_caption = self.text_row(workspace)
         self.rect_preview = self.preview_row(workspace)
 

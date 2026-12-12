@@ -5,6 +5,15 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget
 
 
+class StepNavigation(QListWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.count():
+            width = self.viewport().width() // self.count()
+            for index in range(self.count()):
+                self.item(index).setSizeHint(QSize(width, 34))
+
+
 class WorkspacePages(QStackedWidget):
     def __init__(self, navigation):
         super().__init__()
@@ -14,7 +23,8 @@ class WorkspacePages(QStackedWidget):
 
     def addTab(self, widget, title):
         item = QListWidgetItem(title)
-        item.setSizeHint(QSize(0, 34))
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        item.setSizeHint(QSize(112, 34))
         self.navigation.addItem(item)
         index = self.addWidget(widget)
         if index == 0:
@@ -48,6 +58,11 @@ class ImagePreview(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(140)
+
+    def expand_viewport(self, minimum=180):
+        self.setMaximumHeight(16777215)
+        self.setMinimumHeight(minimum)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, event):
         pixmap = self.pixmap()

@@ -12,6 +12,11 @@ class MonocularPage:
     def build_monocular_page(self):
         form, workspace = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
         settings = QGroupBox("棋盘格参数")
+        self.mono_settings_toggle = QPushButton("修改棋盘格参数")
+        self.mono_settings_toggle.setCheckable(True)
+        self.mono_settings_toggle.setChecked(True)
+        self.mono_settings_toggle.toggled.connect(settings.setVisible)
+        form.addRow(self.mono_settings_toggle)
         settings_row = QFormLayout(settings)
         self.cols = QSpinBox()
         self.rows = QSpinBox()
@@ -30,7 +35,9 @@ class MonocularPage:
         calibrate.clicked.connect(self.calibrate_mono)
         settings_row.addRow(calibrate)
         form.addRow(settings)
-        self.text_row(form).setText("内角点是黑白格交点。填写打印后单格的实测边长。")
+        for field in (self.cols, self.rows):
+            field.setToolTip("内角点是黑白格交点，棋盘边框不计入。")
+        self.square.setToolTip("填写打印后实测的单格边长。")
 
         summary = QGroupBox("标定摘要")
         summary_layout = QVBoxLayout(summary)
@@ -57,12 +64,14 @@ class MonocularPage:
         self.result_info.setWordWrap(True)
         details_layout.addWidget(self.result_info)
         self.mono_preview = ImagePreview("标定后可查看角点")
+        self.mono_preview.expand_viewport(240)
         details_layout.addWidget(self.mono_preview, 1)
-        workspace.addRow(details)
+        workspace.addWidget(details, 1)
         self.accept_mono = QPushButton("确认使用已检出图像")
         self.accept_mono.setEnabled(False)
         self.accept_mono.clicked.connect(self.confirm_mono)
-        summary_layout.addWidget(self.accept_mono)
+        self.accept_mono.hide()
+        summary_layout.insertWidget(1, self.accept_mono)
         self.result_eye.currentIndexChanged.connect(self.load_mono_results)
         self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
@@ -75,6 +84,8 @@ class MonocularPage:
         def done(value):
             self.mono = None
             self.pending_mono = value
+            self.mono_settings_toggle.setChecked(False)
+            self.accept_mono.hide()
             self.result_pattern = pattern
             self.model = self.output = None
             self.stereo_table.hide()
@@ -108,6 +119,7 @@ class MonocularPage:
                 self.mono_info.setText(f"待检查：{summary}")
                 self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
                 self.accept_mono.setEnabled(True)
+                self.accept_mono.show()
             else:
                 self.confirm_mono()
 
@@ -118,6 +130,7 @@ class MonocularPage:
             return
         self.mono, self.pending_mono = self.pending_mono, None
         self.accept_mono.setEnabled(False)
+        self.accept_mono.hide()
         self.status.setText("单目标定结果已确认，可以进行双目标定。")
 
     def load_mono_results(self):

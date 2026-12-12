@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLayout, QLineEdit, QListWidget, QPushButton, QScrollArea, QSpinBox,
+    QLabel, QLayout, QLineEdit, QListView, QPushButton, QScrollArea, QSpinBox,
     QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -16,7 +16,7 @@ from .pages.live import LivePage
 from .pages.monocular import MonocularPage
 from .pages.stereo import StereoPage
 from .workers import Task
-from .widgets import ImagePreview, WorkspacePages
+from .widgets import ImagePreview, StepNavigation, WorkspacePages
 
 
 class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
@@ -32,24 +32,16 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 10)
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        sidebar = QVBoxLayout()
-        title = QLabel("双目视觉")
-        font = title.font()
-        font.setPointSize(font.pointSize() + 5)
-        font.setBold(True)
-        title.setFont(font)
-        self.navigation = QListWidget()
+        self.navigation = StepNavigation()
         self.navigation.setAccessibleName("实验步骤")
-        self.navigation.setFixedWidth(155)
-        self.navigation.setSpacing(4)
-        sidebar.addWidget(title)
-        sidebar.addWidget(self.navigation, 1)
-        body.addLayout(sidebar)
+        self.navigation.setFlow(QListView.Flow.LeftToRight)
+        self.navigation.setWrapping(False)
+        self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.navigation.setFixedHeight(38)
+        layout.addWidget(self.navigation)
         self.tabs = WorkspacePages(self.navigation)
-        body.addWidget(self.tabs, 1)
-        layout.addLayout(body, 1)
+        layout.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
         self.status = QLabel("按顺序完成导入、标定和重建。")
         self.status.setWordWrap(True)
@@ -86,7 +78,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.tabs.addTab(tab, title)
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(12, 6, 8, 4)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
         heading = QLabel(title)
         font = heading.font()
         font.setPointSize(font.pointSize() + 6)
@@ -106,10 +98,17 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             scroll.setWidgetResizable(True)
             scroll.setWidget(panel)
             splitter.addWidget(scroll)
+            if name is None:
+                stage = QVBoxLayout(panel)
+                stage.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+                stage.setContentsMargins(12, 12, 12, 12)
+                stage.setSpacing(10)
+                forms.append(stage)
+                continue
             form = QFormLayout(panel)
             form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
             form.setContentsMargins(12, 12, 12, 12)
-            form.setVerticalSpacing(10)
+            form.setVerticalSpacing(8 if name else 10)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             if name:
@@ -118,9 +117,9 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
                 font.setBold(True)
                 legend.setFont(font)
                 form.addRow(legend)
-                scroll.setMinimumWidth(218)
+                scroll.setMinimumWidth(285)
             forms.append(form)
-        splitter.setSizes([300, 700])
+        splitter.setSizes([330, 760])
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         return forms
@@ -161,7 +160,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         label = QLabel()
         label.setWordWrap(True)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        form.addRow(label)
+        form.addWidget(label)
         return label
 
     def result_table(self, headers):
@@ -171,7 +170,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         table.verticalHeader().hide()
-        table.verticalHeader().setDefaultSectionSize(23)
+        table.verticalHeader().setDefaultSectionSize(27)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
         table.hide()
@@ -191,14 +190,14 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
     def preview_row(self, form):
         label = ImagePreview()
-        form.addRow(label)
+        label.expand_viewport()
+        form.addWidget(label)
         return label
 
     def show_image(self, label, image, height_limit=None, width_limit=None):
         h, w = image.shape[:2]
         qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
         if isinstance(label, ImagePreview):
-            label.setFixedHeight(height_limit or 250)
             label.setPixmap(QPixmap.fromImage(qt_image))
             return
         label.setPixmap(QPixmap.fromImage(qt_image).scaled(

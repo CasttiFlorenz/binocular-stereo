@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from ...images import save_capture
@@ -58,11 +58,14 @@ class LivePage:
         form.addRow("预览与深度质量", options)
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
-        previews = QHBoxLayout()
+        viewport = QWidget()
+        viewport.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        previews = QHBoxLayout(viewport)
+        previews.setContentsMargins(0, 0, 0, 0)
         previews.setSpacing(12)
         self.raw_preview = self.live_view(previews, "摄像头原图", "等待摄像头画面")
         self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
-        workspace.addRow(previews)
+        workspace.addWidget(viewport, 1)
         self.depth_range_info = self.text_row(workspace)
         self.depth_range_info.setText("深度配色：蓝紫较近，红色较远，黑色表示无有效深度。")
         self.button(form, "停止后导出最后一帧深度与点云", self.save)
@@ -75,7 +78,7 @@ class LivePage:
         group = QGroupBox(title)
         layout = QVBoxLayout(group)
         view = ImagePreview(placeholder)
-        view.setFixedHeight(275)
+        view.expand_viewport(225)
         layout.addWidget(view)
         row.addWidget(group, 1)
         return view

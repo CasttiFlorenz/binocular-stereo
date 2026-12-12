@@ -25,7 +25,7 @@ class ImportPage:
         navigation.addWidget(self.previous_pair)
         navigation.addWidget(self.pair_position, 1)
         navigation.addWidget(self.next_pair)
-        workspace.addRow(navigation)
+        workspace.addLayout(navigation)
         self.previous_pair.setEnabled(False)
         self.next_pair.setEnabled(False)
         self.previous_pair.clicked.connect(lambda: self.browse_pair(-1))
@@ -37,13 +37,14 @@ class ImportPage:
             column = QVBoxLayout()
             title = QLabel(side)
             view = ImagePreview("等待导入")
+            view.expand_viewport(210)
             for label in (title, view):
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 column.addWidget(label)
             preview_row.addLayout(column, 1)
             self.import_titles.append(title)
             self.import_views.append(view)
-        workspace.addRow(preview_row)
+        workspace.addLayout(preview_row)
 
     def import_pairs(self):
         left, right = self.left.text(), self.right.text()
@@ -57,6 +58,8 @@ class ImportPage:
             self.mono = self.model = self.output = None
             self.pending_mono = None
             self.accept_mono.setEnabled(False)
+            self.accept_mono.hide()
+            self.mono_settings_toggle.setChecked(True)
             self.load_mono_results()
             self.mono_table.hide()
             self.stereo_table.hide()
