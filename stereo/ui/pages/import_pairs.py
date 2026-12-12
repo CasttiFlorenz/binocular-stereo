@@ -59,6 +59,7 @@ class ImportPage:
             self.load_mono_results()
             self.mono_table.hide()
             self.stereo_table.hide()
+            self.cloud_preview.clear_cloud()
             self.reset_rect_browser()
             for label in (self.mono_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()

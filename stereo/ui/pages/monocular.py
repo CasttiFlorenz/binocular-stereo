@@ -82,6 +82,7 @@ class MonocularPage:
             self.result_pattern = pattern
             self.model = self.output = None
             self.stereo_table.hide()
+            self.cloud_preview.clear_cloud()
             self.reset_rect_browser()
             for label in (self.rect_preview, self.depth_preview):
                 label.clear()

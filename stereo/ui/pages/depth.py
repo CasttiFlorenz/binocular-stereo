@@ -4,8 +4,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton
 from ... import core
+from ..point_cloud import PointCloudView
 
 
 class DepthPage:
@@ -18,10 +20,20 @@ class DepthPage:
         self.search = self.number(form, "视差搜索范围（16 的倍数）", 512, 16, 2048, 16)
         self.button(form, "生成视差、深度与点云", self.calculate)
         self.button(form, "导出当前结果", self.save)
-        self.depth_preview = self.preview_row(form)
-        self.cloud_preview = self.preview_row(form)
-        self.angle = self.number(form, "点云旋转角度", 25, -180, 180, 5)
-        self.angle.valueChanged.connect(self.show_cloud)
+        self.button(form, "查看当前深度的点云", self.show_cloud)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放"), 1)
+        reset = QPushButton("重置视角")
+        controls.addWidget(reset)
+        form.addRow(controls)
+        views = QHBoxLayout()
+        self.depth_preview = QLabel()
+        self.depth_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cloud_preview = PointCloudView()
+        reset.clicked.connect(self.cloud_preview.reset_view)
+        views.addWidget(self.depth_preview)
+        views.addWidget(self.cloud_preview, 1)
+        form.addRow(views)
 
     def calculate(self):
         if self.model is None:
@@ -42,32 +54,19 @@ class DepthPage:
 
         def done(value):
             self.output = value
-            self.show_image(self.depth_preview, value[1][-1], 210)
             self.show_cloud()
-            self.status.setText(f"有效深度像素 {value[1][3].mean():.1%}，可导出 PLY。")
 
         self.run(work, done)
 
     def show_cloud(self):
         if self.output is None:
-            self.cloud_preview.clear()
+            self.status.setText("请先生成单帧深度，或在实时深度页采集一帧。")
             return
         images, result = self.output
-        _, _, xyz, valid, _ = result
-        points = xyz[::5, ::5][valid[::5, ::5]]
-        colors = images[0][::5, ::5][valid[::5, ::5]]
-        canvas = np.full((250, 650, 3), 24, np.uint8)
-        if len(points):
-            angle = np.deg2rad(self.angle.value())
-            x, y, z = (points - np.median(points, axis=0)).T
-            horizontal = x*np.cos(angle) + z*np.sin(angle)
-            distance = z*np.cos(angle) - x*np.sin(angle)
-            scale = min(305/max(abs(horizontal).max(), 1), 115/max(abs(y).max(), 1))
-            cols = np.rint(325 + horizontal*scale).astype(int)
-            rows = np.rint(125 + y*scale).astype(int)
-            for index in np.argsort(distance)[::-1]:
-                canvas[rows[index], cols[index]] = colors[index]
-        self.show_image(self.cloud_preview, canvas, 150)
+        _, _, xyz, valid, preview = result
+        self.show_image(self.depth_preview, preview, 220, 250)
+        self.cloud_preview.set_cloud(xyz, images[0], valid)
+        self.status.setText(f"彩色点云 · {np.count_nonzero(valid):,} 个有效点，可导出 PLY。")
 
     def save(self):
         if self.output is None:
