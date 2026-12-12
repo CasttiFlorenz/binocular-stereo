@@ -36,7 +36,7 @@ class Live(QThread):
         self.latest_preview = None
         self.raw_pair = None
         self.depth_enabled = depth_enabled
-        self.consistency_enabled = True
+        self.right_depth_enabled = True
         self.fps = 0.0
         self.native = native
 
@@ -94,11 +94,14 @@ class Live(QThread):
                 images = core.rectify(pair, self.model)
                 images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
                           for image in images]
-                self.latest = images, core.reconstruct(
+                show_right = self.right_depth_enabled
+                computed = core.reconstruct(
                     images, preview_model, engine, near, far,
-                    reverse_engine=reverse_engine if self.consistency_enabled else None,
+                    reverse_engine=reverse_engine, right_preview=show_right,
                 )
-                self.latest_preview = pair, self.latest
+                result, right_color = computed if show_right else (computed, None)
+                self.latest = images, result
+                self.latest_preview = pair, self.latest, right_color
                 count += 1
                 elapsed = monotonic() - start
                 if elapsed >= 1:

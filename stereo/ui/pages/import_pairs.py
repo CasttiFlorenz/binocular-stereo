@@ -59,16 +59,16 @@ class ImportPage:
             self.data, sample = value
             self.mono = self.model = self.output = None
             self.capture_completed = False
+            self.last_capture = None
             self.pending_mono = None
             self.accept_mono.setEnabled(False)
             self.accept_mono.hide()
-            self.mono_settings_toggle.setChecked(True)
             self.load_mono_results()
-            self.mono_table.hide()
+            self.clear_mono_table()
             self.stereo_table.hide()
             self.cloud_preview.clear_cloud()
             self.reset_rect_browser()
-            for label in (self.mono_info, self.mono_preview, self.rect_preview, self.depth_preview):
+            for label in (self.mono_info, self.mono_preview, self.rect_preview):
                 label.clear()
             self.pair_index = 0
             self.pair_picker.blockSignals(True)

@@ -12,11 +12,6 @@ class MonocularPage:
     def build_monocular_page(self):
         form, workspace = self.page("单目标定")
         settings = QGroupBox("棋盘格参数")
-        self.mono_settings_toggle = QPushButton("修改棋盘格参数")
-        self.mono_settings_toggle.setCheckable(True)
-        self.mono_settings_toggle.setChecked(True)
-        self.mono_settings_toggle.toggled.connect(settings.setVisible)
-        form.addRow(self.mono_settings_toggle)
         settings_row = QFormLayout(settings)
         self.cols = QSpinBox()
         self.rows = QSpinBox()
@@ -26,8 +21,7 @@ class MonocularPage:
         self.square = QDoubleSpinBox()
         self.square.setRange(0.1, 1000)
         self.square.setValue(22.2)
-        self.square.setSuffix(" mm")
-        for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长", self.square)):
+        for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长 (mm)", self.square)):
             label = QLabel(text)
             label.setBuddy(field)
             settings_row.addRow(label, field)
@@ -39,14 +33,15 @@ class MonocularPage:
             field.setToolTip("内角点是黑白格交点，棋盘边框不计入。")
         self.square.setToolTip("填写打印后实测的单格边长。")
 
-        summary = QGroupBox("标定摘要")
+        summary = QGroupBox("标定结果")
         summary_layout = QVBoxLayout(summary)
-        self.mono_info = QLabel("完成标定后显示左右相机的参数。")
+        self.mono_info = QLabel()
         self.mono_info.setWordWrap(True)
         self.mono_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary_layout.addWidget(self.mono_info)
         self.mono_table = self.result_table(("参数", "左相机", "右相机"))
         summary_layout.addWidget(self.mono_table)
+        self.clear_mono_table()
         summary_layout.addStretch()
         form.addRow(summary)
         details = QGroupBox("逐图检查")
@@ -60,9 +55,6 @@ class MonocularPage:
         results.addWidget(self.result_eye)
         results.addWidget(self.result_photo, 1)
         details_layout.addLayout(results)
-        self.result_info = QLabel("标定后选择相机与照片，查看角点和单图误差。")
-        self.result_info.setWordWrap(True)
-        details_layout.addWidget(self.result_info)
         self.mono_preview = ImagePreview("标定后可查看角点")
         self.mono_preview.expand_viewport(240)
         details_layout.addWidget(self.mono_preview, 1)
@@ -75,6 +67,13 @@ class MonocularPage:
         self.result_eye.currentIndexChanged.connect(self.load_mono_results)
         self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
+    mono_labels = ("使用图像", "RMS (px)", "fx (px)", "fy (px)",
+                   "cx (px)", "cy (px)", "径向 k1", "径向 k2",
+                   "径向 k3", "切向 p1", "切向 p2")
+
+    def clear_mono_table(self):
+        self.fill_results(self.mono_table, [(name, "", "") for name in self.mono_labels])
+
     def calibrate_mono(self):
         if self.data is None:
             self.status.setText("请先导入校准图对。")
@@ -84,20 +83,16 @@ class MonocularPage:
         def done(value):
             self.mono = None
             self.pending_mono = value
-            self.mono_settings_toggle.setChecked(False)
             self.accept_mono.hide()
             self.result_pattern = pattern
             self.model = self.output = None
             self.capture_completed = False
+            self.last_capture = None
             self.stereo_table.hide()
             self.cloud_preview.clear_cloud()
             self.reset_rect_browser()
-            for label in (self.rect_preview, self.depth_preview):
-                label.clear()
+            self.rect_preview.clear()
             self.mono_info.clear()
-            labels = ("使用图像", "RMS (px)", "fx (px)", "fy (px)",
-                      "cx (px)", "cy (px)", "径向 k1", "径向 k2",
-                      "径向 k3", "切向 p1", "切向 p2")
             columns = []
             for rms, k, d, points, _ in value[2]:
                 focal_and_center = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
@@ -105,7 +100,7 @@ class MonocularPage:
                 columns.append([f"{len(points)} / {len(self.data)}", f"{rms:.3f}",
                                 *(f"{v:.2f}" for v in focal_and_center),
                                 *(f"{v:+.5f}" for v in coefficients)])
-            self.fill_results(self.mono_table, list(zip(labels, *columns)))
+            self.fill_results(self.mono_table, list(zip(self.mono_labels, *columns)))
             missing = [
                 (side, index, pair[side].name)
                 for side in (0, 1) for index, pair in enumerate(self.data)
@@ -156,7 +151,7 @@ class MonocularPage:
         path = self.result_photo.currentData()
         result = self.pending_mono or self.mono
         if result is None or path is None:
-            self.result_info.clear()
+            self.mono_preview.set_annotation("")
             self.mono_preview.clear()
             return
         side = self.result_eye.currentIndex()
@@ -165,7 +160,7 @@ class MonocularPage:
             image = core.read(path)
         except (OSError, ValueError, cv.error) as error:
             self.mono_preview.clear()
-            self.result_info.setText(str(error))
+            self.status.setText(str(error))
             return
         if path.stem in corners:
             measured = corners[path.stem]
@@ -173,10 +168,7 @@ class MonocularPage:
             cv.drawChessboardCorners(image, self.result_pattern, measured, True)
             for x, y in np.rint(projected.reshape(-1, 2)).astype(int):
                 cv.drawMarker(image, (int(x), int(y)), (255, 255, 255), markerSize=10)
-            self.result_info.setText(
-                f"{path.name}，{len(measured)} 个角点，RMS {rms:.3f} px"
-                "\n彩色点为检测位置，白色十字为模型预测位置。"
-            )
+            self.mono_preview.set_annotation(f"RMS {rms:.3f} px")
         else:
-            self.result_info.setText(f"{path.name} 未检出完整棋盘格，未用于拟合。")
+            self.mono_preview.set_annotation("")
         self.show_image(self.mono_preview, image, 380, max(280, self.width() * 53 // 100))

@@ -10,13 +10,14 @@ def matcher(search, *, minimum=0):
         speckleWindowSize=100, speckleRange=2, mode=cv.STEREO_SGBM_MODE_SGBM_3WAY)
 
 
-def reconstruct(rectified, model, engine, minimum, maximum, *, reverse_engine=None):
+def reconstruct(rectified, model, engine, minimum, maximum, *, reverse_engine=None, right_preview=False):
     left, right = rectified
     gray = [cv.cvtColor(im, cv.COLOR_BGR2GRAY) for im in rectified]
     disparity = engine.compute(*gray).astype(np.float32) / 16
     xyz = cv.reprojectImageTo3D(disparity, model["q"])
     z = xyz[..., 2]
     valid = (disparity > 0) & np.isfinite(xyz).all(axis=2) & (z >= minimum) & (z <= maximum)
+    right_color = None
     if reverse_engine is not None:
         reverse = reverse_engine.compute(gray[1], gray[0]).astype(np.float32) / 16
         rows, cols = np.nonzero(valid)
@@ -27,11 +28,34 @@ def reconstruct(rectified, model, engine, minimum, maximum, *, reverse_engine=No
             in_bounds & (reverse_disparity >= reverse_engine.getMinDisparity())
             & (reverse_disparity < 0) & (np.abs(disparity[rows, cols] + reverse_disparity) <= 1.5)
         )
+        if right_preview:
+            right_disp = -reverse
+            right_valid = (reverse >= reverse_engine.getMinDisparity()) & (right_disp > 0)
+            rows_r, cols_r = np.nonzero(right_valid)
+            left_cols = np.rint(cols_r + right_disp[rows_r, cols_r]).astype(np.int32)
+            in_bounds = (left_cols >= 0) & (left_cols < disparity.shape[1])
+            left_disp = disparity[rows_r, left_cols.clip(0, disparity.shape[1] - 1)]
+            right_valid[rows_r, cols_r] = in_bounds & (
+                np.abs(left_disp - right_disp[rows_r, cols_r]) <= 1.5
+            )
+            # Stereo rectification shares the Z axis. Q's depth depends on
+            # disparity, so the right view uses the magnitude of its disparity.
+            q = model["q"]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                right_z = (q[2, 2] * right_disp + q[2, 3]) / (q[3, 2] * right_disp + q[3, 3])
+            right_valid &= np.isfinite(right_z) & (right_z >= minimum) & (right_z <= maximum)
+            right_color = color_depth(right_z, right_valid, minimum, maximum)
     depth = np.where(valid, z, np.nan).astype(np.float32)
+    preview = color_depth(z, valid, minimum, maximum)
+    result = disparity, depth, xyz, valid, preview
+    return (result, right_color) if right_preview else result
+
+
+def color_depth(z, valid, minimum, maximum):
     scale = np.where(valid, np.clip((z-minimum)*255/(maximum-minimum), 0, 255), 0)
     preview = cv.applyColorMap(scale.astype(np.uint8), cv.COLORMAP_TURBO)
     preview[~valid] = 0
-    return disparity, depth, xyz, valid, preview
+    return preview
 
 
 def export(folder, rectified, result):

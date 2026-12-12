@@ -73,6 +73,11 @@ class ImagePreview(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(140)
+        self.annotation = ""
+
+    def set_annotation(self, text):
+        self.annotation = text
+        self.update()
 
     def expand_viewport(self, minimum=180):
         self.setMaximumHeight(16777215)
@@ -92,5 +97,14 @@ class ImagePreview(QLabel):
         frame = pixmap.scaled(target, Qt.AspectRatioMode.KeepAspectRatio,
                               Qt.TransformationMode.SmoothTransformation)
         painter = QPainter(self)
-        painter.drawPixmap(area.center().x() - frame.width() // 2,
-                           area.center().y() - frame.height() // 2, frame)
+        x = area.center().x() - frame.width() // 2
+        y = area.center().y() - frame.height() // 2
+        painter.drawPixmap(x, y, frame)
+        if self.annotation:
+            from PySide6.QtGui import QColor
+            width = painter.fontMetrics().horizontalAdvance(self.annotation) + 16
+            height = painter.fontMetrics().height() + 8
+            left = x + max(0, frame.width() - width - 8)
+            painter.fillRect(left, y + 8, width, height, QColor(0, 0, 0, 180))
+            painter.setPen(QColor("white"))
+            painter.drawText(left + 8, y + 12 + painter.fontMetrics().ascent(), self.annotation)

@@ -29,6 +29,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.live = None
         self.pending_mono = None
         self.capture_completed = False
+        self.last_capture = None
+        self.depth_settings = (512, 400, 3000)
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
@@ -150,6 +152,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         button.setMinimumHeight(32)
         button.clicked.connect(callback)
         form.addRow(button)
+        return button
 
     def number(self, form, label, value, low, high, step=1):
         field = QSpinBox()
@@ -171,6 +174,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         table = MetricTable(0, len(headers))
         table.setHorizontalHeaderLabels(headers)
         header = table.horizontalHeader()
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(27)
@@ -185,8 +189,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         for row_index, row in enumerate(rows):
             for column, value in enumerate(row):
                 item = QTableWidgetItem(value)
-                if column:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 item.setToolTip(value)
                 table.setItem(row_index, column, item)
         table.setFixedHeight(table.horizontalHeader().sizeHint().height()

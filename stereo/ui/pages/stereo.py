@@ -17,20 +17,14 @@ class StereoPage:
         self.previous_rect = QPushButton("← 上一对")
         self.next_rect = QPushButton("下一对 →")
         self.rect_pair = QComboBox()
-        self.rect_mode = QComboBox()
-        self.rect_mode.addItems(["校正图（显示参考线）", "原始图对"])
         for widget in (self.previous_rect, self.rect_pair, self.next_rect):
             rect_controls.addWidget(widget)
             widget.setEnabled(False)
         rect_controls.setStretch(1, 1)
-        self.rect_mode.setEnabled(False)
-        form.addRow("预览模式", self.rect_mode)
         self.previous_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()-1))
         self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
         self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
-        self.rect_mode.currentIndexChanged.connect(self.show_rect_pair)
         workspace.addLayout(rect_controls)
-        self.rect_caption = self.text_row(workspace)
         self.rect_preview = self.preview_row(workspace)
 
     def calibrate_stereo(self):
@@ -43,7 +37,9 @@ class StereoPage:
             self.model = model
             self.output = None
             self.capture_completed = False
-            self.depth_preview.clear()
+            self.last_capture = None
+            self.capture_completed = False
+            self.last_capture = None
             self.cloud_preview.clear_cloud()
             m = self.model
             rotation_vector, _ = cv.Rodrigues(m["r"])
@@ -61,18 +57,15 @@ class StereoPage:
             self.rect_pair.clear()
             for left, _ in self.data:
                 self.rect_pair.addItem(left.stem)
-            self.rect_mode.setCurrentIndex(0)
             self.rect_pair.blockSignals(False)
             self.rect_pair.setEnabled(True)
-            self.rect_mode.setEnabled(True)
             self.show_rect_pair()
 
         self.run(lambda: core.stereo(self.mono), done)
 
     def reset_rect_browser(self):
         self.rect_pair.clear()
-        self.rect_caption.clear()
-        for widget in (self.previous_rect, self.next_rect, self.rect_pair, self.rect_mode):
+        for widget in (self.previous_rect, self.next_rect, self.rect_pair):
             widget.setEnabled(False)
 
     def show_rect_pair(self):
@@ -82,19 +75,14 @@ class StereoPage:
         self.previous_rect.setEnabled(index > 0)
         self.next_rect.setEnabled(index + 1 < self.rect_pair.count())
         paths = self.data[index]
-        calibrated = self.rect_mode.currentIndex() == 0
         try:
             images = [core.read(path) for path in paths]
-            if calibrated:
-                images = core.rectify(images, self.model)
+            images = core.rectify(images, self.model)
             preview = np.hstack(images)
         except (OSError, ValueError, cv.error) as error:
             self.rect_preview.clear()
-            self.rect_caption.setText(str(error))
+            self.status.setText(str(error))
             return
-        if calibrated:
-            for row in range(80, preview.shape[0], 80):
-                cv.line(preview, (0, row), (preview.shape[1]-1, row), (0, 240, 130), 2)
-        caption = "绿色参考线用于对照对应点的高度。" if calibrated else "原始画面，尚未去畸变或对齐。"
-        self.rect_caption.setText(caption)
+        for row in range(80, preview.shape[0], 80):
+            cv.line(preview, (0, row), (preview.shape[1]-1, row), (0, 240, 130), 2)
         self.show_image(self.rect_preview, preview, 250)
