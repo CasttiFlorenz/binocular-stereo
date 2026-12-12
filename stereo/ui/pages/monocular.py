@@ -89,7 +89,7 @@ class MonocularPage:
             self.capture_completed = False
             self.last_capture = None
             self.stereo_table.hide()
-            self.cloud_preview.clear_cloud()
+            self.clear_cloud_result()
             self.reset_rect_browser()
             self.rect_preview.clear()
             self.mono_info.clear()

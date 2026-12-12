@@ -40,7 +40,7 @@ class StereoPage:
             self.last_capture = None
             self.capture_completed = False
             self.last_capture = None
-            self.cloud_preview.clear_cloud()
+            self.clear_cloud_result()
             m = self.model
             rotation_vector, _ = cv.Rodrigues(m["r"])
             rotation_angle = np.degrees(np.linalg.norm(rotation_vector))

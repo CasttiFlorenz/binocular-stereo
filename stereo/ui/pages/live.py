@@ -45,7 +45,7 @@ class LivePage:
         grid.setRowStretch(1, 1)
         workspace.addWidget(viewport, 1)
         self.capture_notice = QLabel()
-        self.capture_notice.setWordWrap(True)
+        self.capture_notice.setFixedHeight(self.capture_notice.fontMetrics().height() + 8)
         self.capture_notice.setAlignment(Qt.AlignmentFlag.AlignRight)
         workspace.addWidget(self.capture_notice)
         self.live_timer = QTimer(self)
@@ -57,7 +57,7 @@ class LivePage:
         group = QGroupBox(title)
         layout = QVBoxLayout(group)
         view = ImagePreview(placeholder)
-        view.expand_viewport(135)
+        view.expand_viewport(72)
         layout.addWidget(view)
         return group, view
 
@@ -77,10 +77,13 @@ class LivePage:
         try:
             folder = save_capture(self.capture_dir, pair)
         except (OSError, ValueError, cv.error) as error:
-            self.capture_notice.setText(f"保存失败：{error}")
+            self.capture_notice.setText("保存失败")
+            self.capture_notice.setToolTip(str(error))
+            self.status.setText(f"保存失败：{error}")
             return
         self.last_capture = folder
         self.capture_notice.setText(f"已保存到 captures/{folder.name}")
+        self.capture_notice.setToolTip(str(folder))
         self.capture_completed = True
         self.sync_workflow()
 
