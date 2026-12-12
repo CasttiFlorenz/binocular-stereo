@@ -95,6 +95,7 @@ class App(QWidget):
         self.resize(1100, 740)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
+        self.pending_mono = None
         self.pair_index = 0
         self.root = Path(__file__).resolve().parent
         layout = QVBoxLayout(self)
@@ -160,6 +161,10 @@ class App(QWidget):
         form.addRow("查看标定结果", results)
         self.result_info = self.text_row(form)
         self.mono_preview = self.preview_row(form)
+        self.accept_mono = QPushButton("确认使用已检出图像")
+        self.accept_mono.setEnabled(False)
+        self.accept_mono.clicked.connect(self.confirm_mono)
+        form.addRow(self.accept_mono)
         self.result_eye.currentIndexChanged.connect(self.load_mono_results)
         self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
@@ -284,6 +289,8 @@ class App(QWidget):
         def done(value):
             self.data, sample = value
             self.mono = self.model = self.output = None
+            self.pending_mono = None
+            self.accept_mono.setEnabled(False)
             self.load_mono_results()
             for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
@@ -324,7 +331,8 @@ class App(QWidget):
         pattern, square = (self.cols.value(), self.rows.value()), self.square.value()
 
         def done(value):
-            self.mono = value
+            self.mono = None
+            self.pending_mono = value
             self.result_pattern = pattern
             self.model = self.output = None
             for label in (self.stereo_info, self.rect_preview, self.depth_preview):
@@ -335,19 +343,42 @@ class App(QWidget):
                 f"畸变 {np.round(d.ravel(), 5)}"
                 for side, (rms, k, d, points, _) in zip(("左", "右"), value[2])
             ))
+            missing = [
+                (side, index, pair[side].name)
+                for side in (0, 1) for index, pair in enumerate(self.data)
+                if pair[side].stem not in value[2][side][3]
+            ]
             self.load_mono_results()
+            if missing:
+                side, index, _ = missing[0]
+                self.result_eye.setCurrentIndex(side)
+                self.result_photo.setCurrentIndex(index)
+                summary = "、".join(f"{('Left', 'Right')[side]} {name}" for side, _, name in missing)
+                self.mono_info.setText(self.mono_info.text() + f"\n待检查：{summary}")
+                self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
+                self.accept_mono.setEnabled(True)
+            else:
+                self.confirm_mono()
 
         self.run(lambda: core.mono(self.data, pattern, square), done)
 
+    def confirm_mono(self):
+        if self.pending_mono is None:
+            return
+        self.mono, self.pending_mono = self.pending_mono, None
+        self.accept_mono.setEnabled(False)
+        self.status.setText("单目标定结果已确认，可以进行双目标定。")
+
     def load_mono_results(self):
-        ready = self.mono is not None
+        result = self.pending_mono or self.mono
+        ready = result is not None
         self.result_eye.setEnabled(ready)
         self.result_photo.setEnabled(ready)
         self.result_photo.blockSignals(True)
         self.result_photo.clear()
         if ready:
             eye = self.result_eye.currentIndex()
-            corners = self.mono[2][eye][3]
+            corners = result[2][eye][3]
             for pair in self.data:
                 path = pair[eye]
                 status = "已标定" if path.stem in corners else "未检出"
@@ -357,12 +388,13 @@ class App(QWidget):
 
     def show_mono_result(self):
         path = self.result_photo.currentData()
-        if self.mono is None or path is None:
+        result = self.pending_mono or self.mono
+        if result is None or path is None:
             self.result_info.clear()
             self.mono_preview.clear()
             return
         side = self.result_eye.currentIndex()
-        _, _, _, corners, diagnostics = self.mono[2][side]
+        _, _, _, corners, diagnostics = result[2][side]
         try:
             image = core.read(path)
         except (OSError, ValueError, cv.error) as error:
@@ -380,12 +412,13 @@ class App(QWidget):
                 " · 彩色为检出角点，白色十字为重投影位置"
             )
         else:
-            self.result_info.setText(f"{path.name} · 未检出完整棋盘格，已跳过。")
+            self.result_info.setText(f"{path.name} · 未检出完整棋盘格 · 未用于拟合")
         self.show_image(self.mono_preview, image, 265)
 
     def calibrate_stereo(self):
         if self.mono is None:
-            self.status.setText("请先完成单目标定。")
+            self.status.setText("请先在单目标定页检查漏检图并确认结果。"
+                                if self.pending_mono is not None else "请先完成单目标定。")
             return
 
         def work():
