@@ -104,7 +104,9 @@ class App(QWidget):
         layout.addWidget(self.status)
 
         form = self.page("导入图对", "选择两个目录。同名图像组成一对，原始图像无需手动去畸变。")
-        existing = self.root.parent / "CameraCalibration"
+        existing = self.root / "assets"
+        if not (existing / "left").is_dir() or not (existing / "right").is_dir():
+            existing = self.root.parent / "CameraCalibration"
         self.left = self.path_row(form, "左图目录", existing / "left", directory=True)
         self.right = self.path_row(form, "右图目录", existing / "right", directory=True)
         self.button(form, "检查并导入图对", self.import_pairs)
