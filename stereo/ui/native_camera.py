@@ -1,0 +1,78 @@
+"""Native Qt camera capture for the USB side-by-side stereo module."""
+
+from queue import Empty, Full, Queue
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QImage
+from PySide6.QtMultimedia import (
+    QCamera, QMediaCaptureSession, QMediaDevices, QVideoFrameFormat, QVideoSink,
+)
+
+
+def stereo_device(devices):
+    matches = [device for device in devices if b"vid_1bcf&pid_0b15" in bytes(device.id()).lower()]
+    if matches:
+        return matches[0]
+    named = [device for device in devices if device.description().strip().lower() == "usb camera"]
+    return named[0] if len(named) == 1 else None
+
+
+class NativeCamera(QObject):
+    failed = Signal(str)
+
+    def __init__(self, device, size, parent=None):
+        super().__init__(parent)
+        self.frames = Queue(maxsize=1)
+        self.size = size
+        self.camera = QCamera(device, self)
+        self.session = QMediaCaptureSession(self)
+        self.sink = QVideoSink(self)
+        self.session.setCamera(self.camera)
+        self.session.setVideoSink(self.sink)
+        self.sink.videoFrameChanged.connect(self.receive)
+        self.camera.errorOccurred.connect(lambda _, message: self.failed.emit(message))
+        modes = [mode for mode in device.videoFormats()
+                 if (mode.resolution().width(), mode.resolution().height()) == size]
+        if not modes:
+            raise ValueError(f"Windows 未向程序提供 {size[0]}×{size[1]} 的原生模式。请检查是否被其他应用占用。")
+        jpeg = QVideoFrameFormat.PixelFormat.Format_Jpeg
+        mode = max(modes, key=lambda item: (
+            item.minFrameRate() <= 30 <= item.maxFrameRate(), item.pixelFormat() == jpeg, item.maxFrameRate()
+        ))
+        self.camera.setCameraFormat(mode)
+
+    def start(self):
+        self.camera.start()
+
+    def stop(self):
+        self.camera.stop()
+
+    def receive(self, frame):
+        image = frame.toImage().convertToFormat(QImage.Format.Format_BGR888)
+        if image.isNull():
+            return
+        height, width = image.height(), image.width()
+        pixels = np.frombuffer(image.constBits(), np.uint8).reshape(height, image.bytesPerLine())
+        bgr = pixels[:, :width*3].reshape(height, width, 3).copy()
+        try:
+            self.frames.put_nowait(bgr)
+        except Full:
+            try:
+                self.frames.get_nowait()
+            except Empty:
+                pass
+            self.frames.put_nowait(bgr)
+
+    def read(self):
+        try:
+            return True, self.frames.get(timeout=0.25)
+        except Empty:
+            return False, None
+
+
+def open_stereo_module(size, parent=None):
+    device = stereo_device(QMediaDevices.videoInputs())
+    if device is None:
+        raise ValueError("Windows 没有找到同步模组 USB Camera（1BCF:0B15）。请检查 USB 连接并关闭占用相机的程序。")
+    return NativeCamera(device, size, parent)

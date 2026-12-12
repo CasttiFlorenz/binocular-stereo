@@ -1,83 +1,118 @@
-"""深度与点云 page of the shared desktop window."""
+"""Generate and export an interactive color point cloud."""
 
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
+
 from ... import core
+from ..point_cloud import PointCloudView
+from ..widgets import ImagePreview
 
 
 class DepthPage:
     def build_depth_page(self):
-        form = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
-        self.test_left = self.path_row(form, "左测试图")
-        self.test_right = self.path_row(form, "右测试图")
-        self.near = self.number(form, "最近深度（mm）", 400, 1, 50000)
-        self.far = self.number(form, "最远深度（mm）", 3000, 1, 50000)
-        self.search = self.number(form, "视差搜索范围（16 的倍数）", 512, 16, 2048, 16)
-        self.button(form, "生成视差、深度与点云", self.calculate)
-        self.button(form, "导出当前结果", self.save)
-        self.depth_preview = self.preview_row(form)
-        self.cloud_preview = self.preview_row(form)
-        self.angle = self.number(form, "点云旋转角度", 25, -180, 180, 5)
-        self.angle.valueChanged.connect(self.show_cloud)
+        form, workspace = self.page("深度与点云")
+        self.cloud_input_dir = None
+        self.button(form, "选择图对目录…", self.choose_cloud_pair)
+        self.cloud_input_label = self.text_row(form)
+        self.cloud_input_label.setText("默认使用最近拍摄的图对或最后一帧实时深度。")
+        self.button(form, "输出三维点云", self.calculate)
+        depth_group = QGroupBox("深度图")
+        depth_layout = QVBoxLayout(depth_group)
+        self.cloud_depth = ImagePreview("输出点云后显示")
+        self.cloud_depth.setFixedHeight(180)
+        depth_layout.addWidget(self.cloud_depth)
+        form.addRow(depth_group)
+        self.cloud_stats = self.result_table(("重建指标", "数值"))
+        form.addRow(self.cloud_stats)
+        self.update_cloud_stats()
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("左键旋转，右键平移，滚轮缩放"), 1)
+        reset = QPushButton("重置视角")
+        controls.addWidget(reset)
+        workspace.addLayout(controls)
+        self.cloud_preview = PointCloudView()
+        self.cloud_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        reset.clicked.connect(self.cloud_preview.reset_view)
+        workspace.addWidget(self.cloud_preview, 1)
+
+    def update_cloud_stats(self, result=None):
+        count = coverage = median = "—"
+        if result is not None:
+            _, depth, _, valid, _ = result
+            count = f"{valid.sum():,}"
+            coverage = f"{valid.mean():.1%}"
+            median = f"{np.median(depth[valid]) / 1000:.3f} m"
+        self.fill_results(self.cloud_stats, [
+            ("有效点数", count), ("有效像素", coverage), ("中位深度", median)])
+
+    def choose_cloud_pair(self):
+        directory = QFileDialog.getExistingDirectory(
+            self, "选择包含左右图片的目录", str(self.cloud_input_dir or self.capture_dir)
+        )
+        if not directory:
+            return
+        folder = Path(directory)
+        if not all((folder / name).is_file() for name in ("left.png", "right.png")):
+            self.status.setText("该目录需要包含 left.png 和 right.png。")
+            return
+        self.clear_cloud_result()
+        self.cloud_input_dir = folder
+        self.cloud_input_label.setText(folder.name)
+        self.cloud_input_label.setToolTip(str(folder))
+        return True
+
+    def clear_cloud_result(self):
+        self.cloud_input_dir = None
+        self.cloud_input_label.setText("默认使用最近拍摄的图对或最后一帧实时深度。")
+        self.cloud_input_label.setToolTip("")
+        self.cloud_depth.setText("输出点云后显示")
+        self.cloud_preview.clear_cloud()
+        self.update_cloud_stats()
 
     def calculate(self):
-        if self.model is None:
-            self.status.setText("请先完成双目标定。")
+        captured = self.cloud_input_dir or self.last_capture
+        if self.model is None or (captured is None and self.output is None):
+            self.status.setText("请先保存左右图或采集有效深度。")
             return
-        files = self.test_left.text(), self.test_right.text()
-        near, far, search = self.near.value(), self.far.value(), self.search.value()
-        if bool(files[0]) != bool(files[1]) or near >= far or search % 16 or search >= self.model["size"][0]:
-            self.status.setText("请提供完整图对，检查深度范围和视差搜索范围。")
-            return
+        search, near, far = self.depth_settings
+        model, previous = self.model, self.output
+        live_pair = self.valid_pair
+        folder = self.root / "reconstructions" / f"cloud_{uuid4().hex[:8]}"
 
         def work():
-            images = core.rectify([core.read(p) for p in (files if files[0] else self.data[0])], self.model)
-            return images, core.reconstruct(images, self.model, core.matcher(search), near, far)
+            if captured is None and live_pair is None:
+                images, result = previous
+            else:
+                pair = live_pair if captured is None else [
+                    core.read(captured / name) for name in ("left.png", "right.png")
+                ]
+                images = core.rectify(pair, model)
+                result = core.reconstruct(
+                    images, model, core.matcher(search), near, far,
+                    reverse_engine=core.matcher(search, minimum=1-search),
+                )
+            if not result[3].any() and captured is None and previous is not None:
+                images, result = previous
+            if not result[3].any():
+                raise ValueError("没有有效三维点。请拍摄有纹理且在 0.3–3 m 范围内的物体。")
+            core.export(folder, images, result)
+            np.savez(folder / "calibration.npz", **{k: v for k, v in model.items() if k != "maps"})
+            return images, result
 
         def done(value):
-            self.output = value
-            self.show_image(self.depth_preview, value[1][-1], 210)
-            self.show_cloud()
-            self.status.setText(f"有效深度像素 {value[1][3].mean():.1%}，可导出 PLY。")
+            self.update_cloud_stats(value[1])
+            if captured is not None:
+                self.cloud_input_label.setText(captured.name)
+                self.cloud_input_label.setToolTip(str(captured))
+            else:
+                width, height = value[0][0].shape[1::-1]
+                self.cloud_input_label.setText(f"最近有效深度帧   {width} × {height}")
+            images, (_, _, xyz, valid, preview) = value
+            self.show_image(self.cloud_depth, preview)
+            self.cloud_preview.set_cloud(xyz, images[0], valid)
+            self.status.setText(f"已导出 {np.count_nonzero(valid):,} 个彩色点：{folder / 'cloud_m.ply'}")
 
         self.run(work, done)
-
-    def show_cloud(self):
-        if self.output is None:
-            self.cloud_preview.clear()
-            return
-        images, result = self.output
-        _, _, xyz, valid, _ = result
-        points = xyz[::5, ::5][valid[::5, ::5]]
-        colors = images[0][::5, ::5][valid[::5, ::5]]
-        canvas = np.full((250, 650, 3), 24, np.uint8)
-        if len(points):
-            angle = np.deg2rad(self.angle.value())
-            x, y, z = (points - np.median(points, axis=0)).T
-            horizontal = x*np.cos(angle) + z*np.sin(angle)
-            distance = z*np.cos(angle) - x*np.sin(angle)
-            scale = min(305/max(abs(horizontal).max(), 1), 115/max(abs(y).max(), 1))
-            cols = np.rint(325 + horizontal*scale).astype(int)
-            rows = np.rint(125 + y*scale).astype(int)
-            for index in np.argsort(distance)[::-1]:
-                canvas[rows[index], cols[index]] = colors[index]
-        self.show_image(self.cloud_preview, canvas, 150)
-
-    def save(self):
-        if self.output is None:
-            self.status.setText("请先生成深度结果。")
-            return
-        path = QFileDialog.getExistingDirectory(self, "选择导出父目录")
-        if not path:
-            return
-        folder = Path(path) / f"reconstruction_{uuid4().hex[:8]}"
-
-        def work():
-            core.export(folder, *self.output)
-            np.savez(folder / "calibration.npz", **{k: v for k, v in self.model.items() if k != "maps"})
-            return folder
-
-        self.run(work, lambda value: self.status.setText(f"已导出到 {value}"))
