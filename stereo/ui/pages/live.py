@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...images import save_capture
+from ..native_camera import open_stereo_module
 from ..obs_snapshot import ObsSnapshot
 from ..workers import Live
 
@@ -16,10 +17,10 @@ class LivePage:
     def build_live_page(self):
         form = self.page(
             "拍照与实时深度",
-            "选择同步模组的一个设备编号。每次拍照从同一张拼接帧保存左图和右图。"
+            "直接打开同步 USB 模组。每次拍照从同一张拼接帧保存左图和右图。"
         )
         self.capture_tab = self.tabs.count() - 1
-        self.device = self.number(form, "同步模组编号", 1, 0, 31)
+        self.native_camera = None
         self.live_path = self.path_row(form, "测试录像（可选）", video=True)
         self.capture_dir = self.root / "captures"
         actions = QHBoxLayout()
@@ -131,7 +132,7 @@ class LivePage:
 
     def change_depth_mode(self, enabled):
         if self.live is not None:
-            self.live.depth_enabled = enabled
+            self.live.depth_enabled = enabled and self.model is not None
         if not enabled:
             self.live_preview.setText("实时深度已关闭")
         elif self.live is not None:
@@ -143,32 +144,45 @@ class LivePage:
             self.live_button.setEnabled(False)
             self.take_photo.setEnabled(False)
             return
-        if self.model is None:
-            self.status.setText("请先完成双目标定。")
-            return
         search, near, far = self.search.value(), self.near.value(), self.far.value()
-        if search % 16 or search >= self.model["size"][0] or near >= far:
+        if self.model is not None and (search % 16 or search >= self.model["size"][0] or near >= far):
             self.status.setText("请先在「深度与点云」页检查视差搜索和深度范围。")
             return
-        source = self.live_path.text().strip() or self.device.value()
+        source = self.live_path.text().strip()
+        if not source:
+            width, height = self.model["size"] if self.model is not None else (1920, 1080)
+            try:
+                self.native_camera = open_stereo_module((width * 2, height), self)
+            except (RuntimeError, ValueError) as error:
+                self.status.setText(str(error))
+                return
+            self.native_camera.failed.connect(self.native_camera_failed)
         self.live = Live(source, self.model, search, near, far, self,
-                         depth_enabled=self.depth_enabled.isChecked())
+                         depth_enabled=self.depth_enabled.isChecked() and self.model is not None,
+                         native=self.native_camera)
         self.output = self.raw_sample = None
         self.raw_preview.setText("等待摄像头画面")
-        self.live_preview.setText("等待深度结果" if self.depth_enabled.isChecked() else "实时深度已关闭")
+        self.live_preview.setText("标定后可查看实时深度" if self.model is None else
+                                  "等待深度结果" if self.depth_enabled.isChecked() else "实时深度已关闭")
         self.live.failure.connect(self.status.setText)
         self.live.finished.connect(self.live_finished)
         for index in range(self.tabs.count()):
             self.tabs.setTabEnabled(index, index == self.capture_tab)
-        self.device.setEnabled(False)
         self.live_path.setEnabled(False)
         self.live_button.setText("停止采集")
         self.status.setText("等待同步模组的左右拼接画面…")
         self.live_timer.start()
+        if self.native_camera is not None:
+            self.native_camera.start()
         self.live.start()
 
+    def native_camera_failed(self, message):
+        self.status.setText(f"同步模组采集失败：{message}")
+        if self.live is not None:
+            self.live.requestInterruption()
+
     def refresh_live(self):
-        enabled = self.depth_enabled.isChecked()
+        enabled = self.depth_enabled.isChecked() and self.model is not None
         preview = self.live.latest_preview if enabled else None
         if enabled and preview is None:
             return
@@ -198,9 +212,12 @@ class LivePage:
             self.output = latest
         self.live.deleteLater()
         self.live = None
+        if self.native_camera is not None:
+            self.native_camera.stop()
+            self.native_camera.deleteLater()
+            self.native_camera = None
         for index in range(self.tabs.count()):
             self.tabs.setTabEnabled(index, True)
-        self.device.setEnabled(True)
         self.live_path.setEnabled(True)
         self.live_button.setText("打开摄像头")
         self.live_button.setEnabled(True)
