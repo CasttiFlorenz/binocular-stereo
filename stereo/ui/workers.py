@@ -33,6 +33,7 @@ class Live(QThread):
         self.model = model
         self.settings = search, near, far
         self.latest = None
+        self.latest_preview = None
         self.raw_pair = None
         self.depth_enabled = depth_enabled
         self.fps = 0.0
@@ -80,6 +81,7 @@ class Live(QThread):
                 images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
                           for image in images]
                 self.latest = images, core.reconstruct(images, preview_model, engine, near, far)
+                self.latest_preview = pair, self.latest
                 count += 1
                 elapsed = monotonic() - start
                 if elapsed >= 1:

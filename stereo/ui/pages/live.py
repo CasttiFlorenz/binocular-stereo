@@ -1,9 +1,8 @@
 """Single-device capture and real-time depth preview."""
 
 import cv2 as cv
-import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QPushButton
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from ...images import save_capture
 from ..workers import Live
@@ -35,13 +34,25 @@ class LivePage:
         form.addRow(actions)
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
-        self.raw_preview = self.preview_row(form)
-        self.live_preview = self.preview_row(form)
+        previews = QHBoxLayout()
+        self.raw_preview = self.live_view(previews, "摄像头 · 左目原图", "等待摄像头画面")
+        self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
+        form.addRow(previews)
         self.button(form, "停止后导出最后一帧深度与点云", self.save)
         self.live_timer = QTimer(self)
         self.live_timer.setInterval(80)
         self.live_timer.timeout.connect(self.refresh_live)
         self.raw_sample = None
+
+    def live_view(self, row, title, placeholder):
+        group = QGroupBox(title)
+        layout = QVBoxLayout(group)
+        view = QLabel(placeholder)
+        view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        view.setMinimumHeight(250)
+        layout.addWidget(view)
+        row.addWidget(group, 1)
+        return view
 
     def choose_capture_dir(self):
         folder = QFileDialog.getExistingDirectory(self, "照片保存目录", str(self.capture_dir.parent))
@@ -63,7 +74,9 @@ class LivePage:
         if self.live is not None:
             self.live.depth_enabled = enabled
         if not enabled:
-            self.live_preview.clear()
+            self.live_preview.setText("实时深度已关闭")
+        elif self.live is not None:
+            self.live_preview.setText("等待深度结果")
 
     def toggle_live(self):
         if self.live is not None:
@@ -82,8 +95,8 @@ class LivePage:
         self.live = Live(source, self.model, search, near, far, self,
                          depth_enabled=self.depth_enabled.isChecked())
         self.output = self.raw_sample = None
-        self.raw_preview.clear()
-        self.live_preview.clear()
+        self.raw_preview.setText("等待摄像头画面")
+        self.live_preview.setText("等待深度结果" if self.depth_enabled.isChecked() else "实时深度已关闭")
         self.live.failure.connect(self.status.setText)
         self.live.finished.connect(self.live_finished)
         for index in range(self.tabs.count()):
@@ -96,30 +109,34 @@ class LivePage:
         self.live.start()
 
     def refresh_live(self):
-        pair = self.live.raw_pair
+        enabled = self.depth_enabled.isChecked()
+        preview = self.live.latest_preview if enabled else None
+        if enabled and preview is None:
+            return
+        pair = preview[0] if preview is not None else self.live.raw_pair
+        width_limit = max(160, (self.width() - 145) // 2)
         if pair is not None and pair is not self.raw_sample:
             self.raw_sample = pair
-            self.show_image(self.raw_preview, np.hstack(pair), 180)
+            self.show_image(self.raw_preview, pair[0], 275, width_limit)
             self.take_photo.setEnabled(not self.live.isInterruptionRequested())
-            if not self.depth_enabled.isChecked():
+            if not enabled:
                 height, width = pair[0].shape[:2]
                 self.status.setText(f"同步左右预览 · 每眼 {width} × {height}")
-        latest = self.live.latest
+        latest = preview[1] if preview is not None else None
         if latest is not None and latest is not self.output:
             self.output = latest
-            if self.depth_enabled.isChecked():
-                self.show_image(self.live_preview, latest[1][-1], 180)
+            if enabled:
+                self.show_image(self.live_preview, latest[1][-1], 275, width_limit)
                 height, width = latest[1][1].shape
                 if self.live.isRunning():
                     self.status.setText(f"实时深度 · {width} × {height} · 输出 {self.live.fps:.1f} FPS")
 
     def live_finished(self):
+        self.refresh_live()
         self.live_timer.stop()
         latest = self.live.latest
         if latest is not None:
             self.output = latest
-            if self.depth_enabled.isChecked():
-                self.show_image(self.live_preview, latest[1][-1], 180)
         self.live.deleteLater()
         self.live = None
         for index in range(self.tabs.count()):
