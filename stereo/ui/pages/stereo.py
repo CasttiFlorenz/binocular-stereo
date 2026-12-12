@@ -8,7 +8,7 @@ from ... import core
 
 class StereoPage:
     def build_stereo_page(self):
-        form, workspace = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
+        form, workspace = self.page("双目标定")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
         self.stereo_table = self.result_table(("指标", "结果"))
         form.addRow(self.stereo_table)
@@ -18,7 +18,7 @@ class StereoPage:
         self.next_rect = QPushButton("下一对 →")
         self.rect_pair = QComboBox()
         self.rect_mode = QComboBox()
-        self.rect_mode.addItems(["校正后 · 含参考线", "原始图对"])
+        self.rect_mode.addItems(["校正图（显示参考线）", "原始图对"])
         for widget in (self.previous_rect, self.rect_pair, self.next_rect):
             rect_controls.addWidget(widget)
             widget.setEnabled(False)
@@ -42,6 +42,7 @@ class StereoPage:
         def done(model):
             self.model = model
             self.output = None
+            self.capture_completed = False
             self.depth_preview.clear()
             self.cloud_preview.clear_cloud()
             m = self.model
@@ -58,8 +59,8 @@ class StereoPage:
             ])
             self.rect_pair.blockSignals(True)
             self.rect_pair.clear()
-            for index, (left, _) in enumerate(self.data, start=1):
-                self.rect_pair.addItem(f"编号 {left.stem} · {index} / {len(self.data)}")
+            for left, _ in self.data:
+                self.rect_pair.addItem(left.stem)
             self.rect_mode.setCurrentIndex(0)
             self.rect_pair.blockSignals(False)
             self.rect_pair.setEnabled(True)
@@ -95,5 +96,5 @@ class StereoPage:
             for row in range(80, preview.shape[0], 80):
                 cv.line(preview, (0, row), (preview.shape[1]-1, row), (0, 240, 130), 2)
         caption = "绿色参考线用于对照对应点的高度。" if calibrated else "原始画面，尚未去畸变或对齐。"
-        self.rect_caption.setText(f"Left · {paths[0].name}    |    Right · {paths[1].name}\n{caption}")
+        self.rect_caption.setText(caption)
         self.show_image(self.rect_preview, preview, 250)

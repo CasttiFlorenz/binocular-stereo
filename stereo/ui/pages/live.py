@@ -17,10 +17,7 @@ from ..workers import Live
 
 class LivePage:
     def build_live_page(self):
-        form, workspace = self.page(
-            "拍照与实时深度",
-            "直接打开同步 USB 模组。每次拍照从同一张拼接帧保存左图和右图。"
-        )
+        form, workspace = self.page("拍照与实时深度")
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
         self.capture_dir = self.root / "captures"
@@ -67,7 +64,7 @@ class LivePage:
         previews.setContentsMargins(0, 0, 0, 0)
         previews.setSpacing(12)
         self.raw_preview = self.live_view(previews, "摄像头原图", "等待摄像头画面")
-        self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
+        self.live_preview = self.live_view(previews, "实时深度（左目视角）", "等待深度结果")
         workspace.addWidget(viewport, 1)
         self.depth_range_info = self.text_row(workspace)
         self.depth_range_info.setText("深度配色：蓝紫较近，红色较远，黑色表示无有效深度。")
@@ -152,6 +149,8 @@ class LivePage:
             self.capture_info.setText(f"保存失败：{error}")
             return
         self.capture_info.setText(f"已保存左右图：{folder}")
+        self.capture_completed = True
+        self.sync_workflow()
 
     def change_depth_mode(self, enabled):
         if self.live is not None:
@@ -195,16 +194,14 @@ class LivePage:
                          depth_enabled=self.depth_enabled.isChecked() and self.model is not None,
                          native=self.native_camera)
         self.live.consistency_enabled = self.consistency.isChecked()
-        self.depth_range_info.setText(f"显示范围 {near/1000:g}–{far/1000:g} m · 蓝紫较近，红色较远 · 黑色为无有效深度")
+        self.depth_range_info.setText(f"{near/1000:g}–{far/1000:g} m，蓝紫较近，红色较远。黑色表示无有效深度。")
         self.output = self.raw_sample = None
         self.raw_preview.setText("等待摄像头画面")
         self.live_preview.setText("标定后可查看实时深度" if self.model is None else
                                   "等待深度结果" if self.depth_enabled.isChecked() else "实时深度已关闭")
         self.live.failure.connect(self.status.setText)
         self.live.finished.connect(self.live_finished)
-        for index in range(self.tabs.count()):
-            self.tabs.setTabEnabled(index, index == self.capture_tab)
-        self.update_step_controls()
+        self.sync_workflow()
         self.live_path.setEnabled(False)
         self.live_button.setText("停止采集")
         self.status.setText("等待同步模组的左右拼接画面…")
@@ -229,7 +226,7 @@ class LivePage:
             self.take_photo.setEnabled(not self.live.isInterruptionRequested())
             if not enabled:
                 height, width = pair[0].shape[:2]
-                self.status.setText(f"同步左右预览 · 每眼 {width} × {height}")
+                self.status.setText(f"同步预览，每眼 {width} × {height}")
         latest = preview[1] if preview is not None else None
         if latest is not None and latest is not self.output:
             self.output = latest
@@ -238,8 +235,8 @@ class LivePage:
                 height, width = latest[1][1].shape
                 if self.live.isRunning():
                     self.status.setText(
-                        f"实时深度 · {width} × {height} · 输出 {self.live.fps:.1f} FPS"
-                        f" · 有效深度 {latest[1][3].mean():.1%}"
+                        f"深度 {width} × {height}，{self.live.fps:.1f} FPS，"
+                        f"有效像素 {latest[1][3].mean():.1%}"
                     )
 
     def live_finished(self):
@@ -248,15 +245,14 @@ class LivePage:
         latest = self.live.latest
         if latest is not None:
             self.output = latest
+            self.capture_completed = self.capture_completed or bool(latest[1][3].any())
         self.live.deleteLater()
         self.live = None
         if self.native_camera is not None:
             self.native_camera.stop()
             self.native_camera.deleteLater()
             self.native_camera = None
-        for index in range(self.tabs.count()):
-            self.tabs.setTabEnabled(index, True)
-        self.update_step_controls()
+        self.sync_workflow()
         self.live_path.setEnabled(True)
         self.live_button.setText("打开摄像头")
         self.live_button.setEnabled(True)

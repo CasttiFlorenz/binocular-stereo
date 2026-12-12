@@ -12,7 +12,7 @@ from ..widgets import ImagePreview
 
 class DepthPage:
     def build_depth_page(self):
-        form, workspace = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
+        form, workspace = self.page("深度与点云")
         self.test_left = self.path_row(form, "左测试图")
         self.test_right = self.path_row(form, "右测试图")
         self.button(form, "选择已拍摄图对文件夹", self.choose_capture_pair)
@@ -28,7 +28,7 @@ class DepthPage:
             button.clicked.connect(action)
             form.addRow(button)
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放"), 1)
+        controls.addWidget(QLabel("左键旋转，右键平移，滚轮缩放"), 1)
         reset = QPushButton("重置视角")
         controls.addWidget(reset)
         workspace.addLayout(controls)
@@ -83,7 +83,7 @@ class DepthPage:
         _, _, xyz, valid, preview = result
         self.show_image(self.depth_preview, preview, 220, 250)
         self.cloud_preview.set_cloud(xyz, images[0], valid)
-        self.status.setText(f"彩色点云 · {np.count_nonzero(valid):,} 个有效点，可导出 PLY。")
+        self.status.setText(f"彩色点云包含 {np.count_nonzero(valid):,} 个有效点，可导出 PLY。")
 
     def save(self):
         if self.output is None:

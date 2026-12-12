@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
     QLabel, QLayout, QLineEdit, QListView, QPushButton, QScrollArea, QSpinBox,
-    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .pages.depth import DepthPage
@@ -16,18 +16,19 @@ from .pages.live import LivePage
 from .pages.monocular import MonocularPage
 from .pages.stereo import StereoPage
 from .workers import Task
-from .widgets import ImagePreview, StepNavigation, WorkspacePages
+from .widgets import ImagePreview, MetricTable, StepNavigation, WorkspacePages
 
 
 class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("双目视觉 · 标定与重建")
+        self.setWindowTitle("双目视觉标定与重建")
         self.resize(1180, 780)
         self.setMinimumSize(760, 520)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
         self.pending_mono = None
+        self.capture_completed = False
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
@@ -60,6 +61,18 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.build_live_page()
         self.build_depth_page()
         self.tabs.currentChanged.connect(self.update_step_controls)
+        self.sync_workflow()
+
+    def sync_workflow(self):
+        imported = bool(self.data)
+        monocular = imported and self.mono is not None
+        calibrated = monocular and self.model is not None
+        ready = (True, imported, monocular, calibrated, calibrated and self.capture_completed)
+        self.navigation.setEnabled(False)
+        for index, allowed in enumerate(ready):
+            self.tabs.setTabEnabled(index, allowed and (self.live is None or index == self.capture_tab))
+        self.navigation.setCurrentRow(self.tabs.currentIndex())
+        self.navigation.setEnabled(self.task is None)
         self.update_step_controls()
 
     def move_step(self, offset):
@@ -73,21 +86,12 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.previous_step.setEnabled(ready and index > 0 and self.tabs.isTabEnabled(index - 1))
         self.next_step.setEnabled(ready and self.tabs.isTabEnabled(index + 1))
 
-    def page(self, title, hint):
+    def page(self, title):
         tab = QWidget()
         self.tabs.addTab(tab, title)
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(12, 6, 8, 4)
         layout.setSpacing(8)
-        heading = QLabel(title)
-        font = heading.font()
-        font.setPointSize(font.pointSize() + 6)
-        font.setBold(True)
-        heading.setFont(font)
-        layout.addWidget(heading)
-        description = QLabel(hint)
-        description.setWordWrap(True)
-        layout.addWidget(description)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         layout.addWidget(splitter, 1)
@@ -112,11 +116,6 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             if name:
-                legend = QLabel(name)
-                font = legend.font()
-                font.setBold(True)
-                legend.setFont(font)
-                form.addRow(legend)
                 scroll.setMinimumWidth(348)
                 scroll.setMaximumWidth(430)
             forms.append(form)
@@ -169,11 +168,10 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         return label
 
     def result_table(self, headers):
-        table = QTableWidget(0, len(headers))
+        table = MetricTable(0, len(headers))
         table.setHorizontalHeaderLabels(headers)
         header = table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(27)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -194,6 +192,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         table.setFixedHeight(table.horizontalHeader().sizeHint().height()
                              + table.verticalHeader().length() + 2 * table.frameWidth() + 6)
         table.show()
+        table.fit_columns()
 
     def preview_row(self, form):
         label = ImagePreview()
@@ -229,8 +228,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             self.tabs.setEnabled(True)
             self.task.deleteLater()
             self.task = None
-            self.navigation.setEnabled(True)
-            self.update_step_controls()
+            self.sync_workflow()
 
         self.task.result.connect(success)
         self.task.failure.connect(self.status.setText)

@@ -10,7 +10,7 @@ from ..widgets import ImagePreview
 
 class MonocularPage:
     def build_monocular_page(self):
-        form, workspace = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
+        form, workspace = self.page("单目标定")
         settings = QGroupBox("棋盘格参数")
         self.mono_settings_toggle = QPushButton("修改棋盘格参数")
         self.mono_settings_toggle.setCheckable(True)
@@ -53,7 +53,7 @@ class MonocularPage:
         details_layout = QVBoxLayout(details)
         results = QHBoxLayout()
         self.result_eye = QComboBox()
-        self.result_eye.addItems(["Left · 左相机", "Right · 右相机"])
+        self.result_eye.addItems(["左相机", "右相机"])
         self.result_photo = QComboBox()
         self.result_eye.setEnabled(False)
         self.result_photo.setEnabled(False)
@@ -88,6 +88,7 @@ class MonocularPage:
             self.accept_mono.hide()
             self.result_pattern = pattern
             self.model = self.output = None
+            self.capture_completed = False
             self.stereo_table.hide()
             self.cloud_preview.clear_cloud()
             self.reset_rect_browser()
@@ -129,6 +130,7 @@ class MonocularPage:
         if self.pending_mono is None:
             return
         self.mono, self.pending_mono = self.pending_mono, None
+        self.sync_workflow()
         self.accept_mono.setEnabled(False)
         self.accept_mono.hide()
         self.status.setText("单目标定结果已确认，可以进行双目标定。")
@@ -146,7 +148,7 @@ class MonocularPage:
             for pair in self.data:
                 path = pair[eye]
                 status = "已标定" if path.stem in corners else "未检出"
-                self.result_photo.addItem(f"{path.name} · {status}", path)
+                self.result_photo.addItem(f"{path.name}（{status}）", path)
         self.result_photo.blockSignals(False)
         self.show_mono_result()
 
@@ -172,9 +174,9 @@ class MonocularPage:
             for x, y in np.rint(projected.reshape(-1, 2)).astype(int):
                 cv.drawMarker(image, (int(x), int(y)), (255, 255, 255), markerSize=10)
             self.result_info.setText(
-                f"{path.name} · {len(measured)} 个角点 · 单图 RMS {rms:.3f} px"
+                f"{path.name}，{len(measured)} 个角点，RMS {rms:.3f} px"
                 "\n彩色点为检测位置，白色十字为模型预测位置。"
             )
         else:
-            self.result_info.setText(f"{path.name} · 未检出完整棋盘格 · 未用于拟合")
+            self.result_info.setText(f"{path.name} 未检出完整棋盘格，未用于拟合。")
         self.show_image(self.mono_preview, image, 380, max(280, self.width() * 53 // 100))

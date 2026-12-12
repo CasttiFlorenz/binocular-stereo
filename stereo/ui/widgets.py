@@ -2,7 +2,7 @@
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget
+from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget, QTableWidget
 
 
 class StepNavigation(QListWidget):
@@ -12,6 +12,21 @@ class StepNavigation(QListWidget):
             width = self.viewport().width() // self.count()
             for index in range(self.count()):
                 self.item(index).setSizeHint(QSize(width, 34))
+
+
+class MetricTable(QTableWidget):
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_columns()
+
+    def fit_columns(self):
+        width = self.viewport().width()
+        label_width = int(width * (0.28 if self.columnCount() == 3 else 0.43))
+        self.setColumnWidth(0, label_width)
+        width -= label_width
+        base, remainder = divmod(width, self.columnCount() - 1)
+        for column in range(1, self.columnCount()):
+            self.setColumnWidth(column, base + int(column <= remainder))
 
 
 class WorkspacePages(QStackedWidget):
