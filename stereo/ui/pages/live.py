@@ -2,9 +2,13 @@
 
 import cv2 as cv
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
+)
 
 from ...images import save_capture
+from ..obs_snapshot import ObsSnapshot
 from ..workers import Live
 
 
@@ -26,10 +30,14 @@ class LivePage:
         self.take_photo.clicked.connect(self.capture_pair)
         folder = QPushButton("选择照片保存目录")
         folder.clicked.connect(self.choose_capture_dir)
+        self.obs_button = QPushButton("从 OBS 拍照")
+        self.obs_button.clicked.connect(self.capture_from_obs)
+        self.obs_snapshot = None
+        self.obs_settings = None
         self.depth_enabled = QCheckBox("实时计算深度")
         self.depth_enabled.setChecked(True)
         self.depth_enabled.toggled.connect(self.change_depth_mode)
-        for control in (self.live_button, self.take_photo, folder, self.depth_enabled):
+        for control in (self.live_button, self.take_photo, self.obs_button, folder, self.depth_enabled):
             actions.addWidget(control)
         form.addRow(actions)
         self.capture_info = self.text_row(form)
@@ -63,8 +71,59 @@ class LivePage:
     def capture_pair(self):
         if self.live is None or not self.take_photo.isEnabled() or self.raw_sample is None:
             return
+        self.write_capture(self.raw_sample)
+
+    def capture_from_obs(self):
+        if self.obs_snapshot is not None:
+            return
+        if self.obs_settings is None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("连接本机 OBS")
+            form = QFormLayout(dialog)
+            form.addRow(QLabel("请先在 OBS 启用 WebSocket 服务，并让原始采集来源出图。"))
+            source = QLineEdit("视频采集设备")
+            port = QSpinBox()
+            port.setRange(1, 65535)
+            port.setValue(4455)
+            password = QLineEdit()
+            password.setEchoMode(QLineEdit.EchoMode.Password)
+            form.addRow("OBS 来源名称", source)
+            form.addRow("本机端口", port)
+            form.addRow("WebSocket 密码", password)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            form.addRow(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            if not source.text().strip():
+                self.capture_info.setText("请填写 OBS 来源名称。")
+                return
+            self.obs_settings = (source.text().strip(), port.value(), password.text())
+        self.obs_snapshot = ObsSnapshot(*self.obs_settings, self)
+        self.obs_snapshot.captured.connect(self.obs_captured)
+        self.obs_snapshot.failed.connect(self.obs_failed)
+        self.obs_button.setEnabled(False)
+        self.capture_info.setText("正在取得 OBS 来源截图…")
+        self.obs_snapshot.start()
+
+    def obs_captured(self, pair):
+        self.write_capture(pair)
+        self.release_obs_snapshot()
+
+    def obs_failed(self, message):
+        self.capture_info.setText(message)
+        self.obs_settings = None
+        self.release_obs_snapshot()
+
+    def release_obs_snapshot(self):
+        self.obs_snapshot.deleteLater()
+        self.obs_snapshot = None
+        self.obs_button.setEnabled(True)
+
+    def write_capture(self, pair):
         try:
-            folder = save_capture(self.capture_dir, self.raw_sample)
+            folder = save_capture(self.capture_dir, pair)
         except (OSError, ValueError, cv.error) as error:
             self.capture_info.setText(f"保存失败：{error}")
             return
