@@ -19,3 +19,12 @@ python -m venv .venv
 实时模式在校正后降为每眼 960×540，并转换重投影矩阵以保留毫米尺度。单帧重建使用原尺寸。PLY 坐标以米保存，实时导出的图像及深度为半分辨率，calibration.npz 内的标定参数针对原尺寸。
 
 课程依据为第 17 章课件及 chapter-17-stereo 中的 stereoCalib.cpp、stereo.cpp 和 stereo3D.cpp。流程为单目标定、固定内参联合标定、立体校正、SGBM、Q 矩阵重投影。
+
+## 代码目录
+
+- `app.py` 负责启动程序。
+- `stereo/ui/window.py` 管理窗口、共享状态和通用控件。`stereo/ui/pages/` 按导入、单目标定、双目标定、深度点云、连续深度拆分。
+- `stereo/ui/workers.py` 负责后台任务和连续取流。
+- `stereo/images.py` 负责图像读取和按编号配对。
+- `stereo/calibration.py` 负责角点、内外参和立体校正。
+- `stereo/reconstruction.py` 负责视差、深度、点云和文件导出。`stereo/core.py` 统一提供算法入口。
