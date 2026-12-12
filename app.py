@@ -95,6 +95,7 @@ class App(QWidget):
         self.resize(1100, 740)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
+        self.pair_index = 0
         self.selected = [set(), set()]
         self.mono_pattern = None
         self.root = Path(__file__).resolve().parent
@@ -112,7 +113,33 @@ class App(QWidget):
         self.left = self.path_row(form, "左图目录", existing / "left", directory=True)
         self.right = self.path_row(form, "右图目录", existing / "right", directory=True)
         self.button(form, "检查并导入图对", self.import_pairs)
-        self.import_preview = self.preview_row(form)
+        navigation = QHBoxLayout()
+        self.previous_pair = QPushButton("← 上一对")
+        self.next_pair = QPushButton("下一对 →")
+        self.pair_position = QLabel("等待导入")
+        self.pair_position.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        navigation.addWidget(self.previous_pair)
+        navigation.addWidget(self.pair_position, 1)
+        navigation.addWidget(self.next_pair)
+        form.addRow(navigation)
+        self.previous_pair.setEnabled(False)
+        self.next_pair.setEnabled(False)
+        self.previous_pair.clicked.connect(lambda: self.browse_pair(-1))
+        self.next_pair.clicked.connect(lambda: self.browse_pair(1))
+        preview_row = QHBoxLayout()
+        self.import_titles = []
+        self.import_views = []
+        for side in ("Left", "Right"):
+            column = QVBoxLayout()
+            title = QLabel(side)
+            view = QLabel()
+            for label in (title, view):
+                label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                column.addWidget(label)
+            preview_row.addLayout(column, 1)
+            self.import_titles.append(title)
+            self.import_views.append(view)
+        form.addRow(preview_row)
 
         form = self.page("单目标定", "切换左右相机，点文件名预览，勾选要参与标定的照片。")
         self.cols = self.number(form, "内角点长边", 9, 3, 30)
@@ -218,11 +245,11 @@ class App(QWidget):
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         return label
 
-    def show_image(self, label, image, height_limit=None):
+    def show_image(self, label, image, height_limit=None, width_limit=None):
         h, w = image.shape[:2]
         qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
         label.setPixmap(QPixmap.fromImage(qt_image).scaled(
-            max(360, self.width()-76), height_limit or max(220, self.height()-350),
+            width_limit or max(360, self.width()-76), height_limit or max(220, self.height()-350),
             Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
 
     def run(self, work, done):
@@ -252,7 +279,7 @@ class App(QWidget):
 
         def work():
             data = core.pairs(left, right)
-            return data, np.hstack([core.read(p) for p in data[0]])
+            return data, [core.read(p) for p in data[0]]
 
         def done(value):
             self.data, sample = value
@@ -261,10 +288,35 @@ class App(QWidget):
             for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
             self.load_eye()
-            self.show_image(self.import_preview, sample)
+            self.pair_index = 0
+            self.show_import_pair(sample)
             self.status.setText(f"已导入 {len(self.data)} 对。下一步打开「单目标定」。")
 
         self.run(work, done)
+
+    def browse_pair(self, offset):
+        index = self.pair_index + offset
+        if self.data is None or not 0 <= index < len(self.data):
+            return
+        try:
+            images = [core.read(path) for path in self.data[index]]
+        except (OSError, ValueError, cv.error) as error:
+            self.status.setText(str(error))
+            return
+        self.pair_index = index
+        self.show_import_pair(images)
+
+    def show_import_pair(self, images):
+        paths = self.data[self.pair_index]
+        width = max(160, (self.width() - 100) // 2)
+        for side, title, view, path, image in zip(
+            ("Left", "Right"), self.import_titles, self.import_views, paths, images
+        ):
+            title.setText(f"{side} · {path.name}")
+            self.show_image(view, image, 310, width)
+        self.pair_position.setText(f"编号 {paths[0].stem} · {self.pair_index + 1} / {len(self.data)}")
+        self.previous_pair.setEnabled(self.pair_index > 0)
+        self.next_pair.setEnabled(self.pair_index + 1 < len(self.data))
 
     def load_eye(self):
         self.photos.blockSignals(True)
