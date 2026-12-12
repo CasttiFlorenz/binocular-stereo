@@ -45,16 +45,25 @@ def mono(dataset, pattern, square):
             size = current
             gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
             ok, points = cv.findChessboardCornersSB(gray, pattern)
+            if not ok:
+                ok, points = cv.findChessboardCornersSB(
+                    cv.equalizeHist(gray), pattern, cv.CALIB_CB_EXHAUSTIVE | cv.CALIB_CB_ACCURACY
+                )
             if ok:
                 corners[path.stem] = points
                 if side == 0 and sample is None:
                     sample = cv.drawChessboardCorners(image, pattern, points, ok)
         if len(corners) < 3:
             raise ValueError(f"{['左','右'][side]}相机仅检出 {len(corners)} 张完整棋盘格")
-        rms, k, d, _, _ = cv.calibrateCamera(
+        rms, k, d, rotations, translations = cv.calibrateCamera(
             [board] * len(corners), list(corners.values()), size, None, None
         )
-        results.append((rms, k, d, corners))
+        diagnostics = {}
+        for (name, measured), rotation, translation in zip(corners.items(), rotations, translations):
+            projected, _ = cv.projectPoints(board, rotation, translation, k, d)
+            errors = np.linalg.norm((projected - measured).reshape(-1, 2), axis=1)
+            diagnostics[name] = (projected, float(np.sqrt(np.mean(errors**2))))
+        results.append((rms, k, d, corners, diagnostics))
     return board, size, results, sample
 
 

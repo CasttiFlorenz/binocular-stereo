@@ -149,7 +149,19 @@ class App(QWidget):
         form.addRow("单格边长", self.square)
         self.button(form, "分别标定左右相机", self.calibrate_mono)
         self.mono_info = self.text_row(form)
+        results = QHBoxLayout()
+        self.result_eye = QComboBox()
+        self.result_eye.addItems(["Left · 左相机", "Right · 右相机"])
+        self.result_photo = QComboBox()
+        self.result_eye.setEnabled(False)
+        self.result_photo.setEnabled(False)
+        results.addWidget(self.result_eye)
+        results.addWidget(self.result_photo, 1)
+        form.addRow("查看标定结果", results)
+        self.result_info = self.text_row(form)
         self.mono_preview = self.preview_row(form)
+        self.result_eye.currentIndexChanged.connect(self.load_mono_results)
+        self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
         form = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
@@ -272,6 +284,7 @@ class App(QWidget):
         def done(value):
             self.data, sample = value
             self.mono = self.model = self.output = None
+            self.load_mono_results()
             for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
             self.pair_index = 0
@@ -312,17 +325,63 @@ class App(QWidget):
 
         def done(value):
             self.mono = value
+            self.result_pattern = pattern
             self.model = self.output = None
             for label in (self.stereo_info, self.rect_preview, self.depth_preview):
                 label.clear()
-            self.show_image(self.mono_preview, value[3])
             self.mono_info.setText("\n".join(
                 f"{side}：检出 {len(points)}/{len(self.data)} 张，RMS {rms:.3f} px，"
-                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，畸变 {np.round(d.ravel(), 5)}"
-                for side, (rms, k, d, points) in zip(("左", "右"), value[2])
+                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，主点 ({k[0,2]:.1f}, {k[1,2]:.1f}) px，"
+                f"畸变 {np.round(d.ravel(), 5)}"
+                for side, (rms, k, d, points, _) in zip(("左", "右"), value[2])
             ))
+            self.load_mono_results()
 
         self.run(lambda: core.mono(self.data, pattern, square), done)
+
+    def load_mono_results(self):
+        ready = self.mono is not None
+        self.result_eye.setEnabled(ready)
+        self.result_photo.setEnabled(ready)
+        self.result_photo.blockSignals(True)
+        self.result_photo.clear()
+        if ready:
+            eye = self.result_eye.currentIndex()
+            corners = self.mono[2][eye][3]
+            for pair in self.data:
+                path = pair[eye]
+                status = "已标定" if path.stem in corners else "未检出"
+                self.result_photo.addItem(f"{path.name} · {status}", path)
+        self.result_photo.blockSignals(False)
+        self.show_mono_result()
+
+    def show_mono_result(self):
+        path = self.result_photo.currentData()
+        if self.mono is None or path is None:
+            self.result_info.clear()
+            self.mono_preview.clear()
+            return
+        side = self.result_eye.currentIndex()
+        _, _, _, corners, diagnostics = self.mono[2][side]
+        try:
+            image = core.read(path)
+        except (OSError, ValueError, cv.error) as error:
+            self.mono_preview.clear()
+            self.result_info.setText(str(error))
+            return
+        if path.stem in corners:
+            measured = corners[path.stem]
+            projected, rms = diagnostics[path.stem]
+            cv.drawChessboardCorners(image, self.result_pattern, measured, True)
+            for x, y in np.rint(projected.reshape(-1, 2)).astype(int):
+                cv.drawMarker(image, (int(x), int(y)), (255, 255, 255), markerSize=10)
+            self.result_info.setText(
+                f"{path.name} · {len(measured)} 个角点 · 单图 RMS {rms:.3f} px"
+                " · 彩色为检出角点，白色十字为重投影位置"
+            )
+        else:
+            self.result_info.setText(f"{path.name} · 未检出完整棋盘格，已跳过。")
+        self.show_image(self.mono_preview, image, 265)
 
     def calibrate_stereo(self):
         if self.mono is None:
