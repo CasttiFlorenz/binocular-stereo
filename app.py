@@ -503,10 +503,13 @@ class App(QWidget):
             self.output = None
             self.depth_preview.clear()
             m = self.model
+            rotation_vector, _ = cv.Rodrigues(m["r"])
+            rotation_angle = np.degrees(np.linalg.norm(rotation_vector))
             self.fill_results(self.stereo_table, [
                 ("使用图对", str(m["count"])),
                 ("联合重投影 RMS（px）", f"{m['rms']:.3f}"),
                 ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
+                ("相对旋转角（°）", f"{rotation_angle:.3f}"),
                 ("标定图校正后纵差 P95（px）", f"{m['vertical']:.3f}"),
                 ("平移 Tx, Ty, Tz（mm）", ", ".join(f"{v:+.3f}" for v in m["t"].ravel())),
             ])
