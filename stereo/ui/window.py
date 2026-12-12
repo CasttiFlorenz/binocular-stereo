@@ -1,0 +1,157 @@
+"""Desktop window, shared state and common Qt controls."""
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
+    QTabWidget, QVBoxLayout, QWidget,
+)
+
+from .pages.depth import DepthPage
+from .pages.import_pairs import ImportPage
+from .pages.live import LivePage
+from .pages.monocular import MonocularPage
+from .pages.stereo import StereoPage
+from .workers import Task
+
+
+class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("双目视觉 · 标定与重建")
+        self.resize(1100, 740)
+        self.task = self.data = self.mono = self.model = self.output = None
+        self.live = None
+        self.pending_mono = None
+        self.pair_index = 0
+        self.root = Path(__file__).resolve().parents[2]
+        layout = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        self.status = QLabel("按顺序完成导入、标定和重建。")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+
+        self.build_import_page()
+        self.build_monocular_page()
+        self.build_stereo_page()
+        self.build_live_page()
+        self.build_depth_page()
+
+    def page(self, title, hint):
+        tab = QWidget()
+        self.tabs.addTab(tab, title)
+        form = QFormLayout(tab)
+        form.setContentsMargins(20, 20, 20, 20)
+        form.addRow(QLabel(hint))
+        return form
+
+    def path_row(self, form, title, default="", directory=False, video=False):
+        field = QLineEdit(str(default))
+        row = QHBoxLayout()
+        row.addWidget(field)
+        button = QPushButton("浏览…")
+        row.addWidget(button)
+        form.addRow(title, row)
+
+        def browse():
+            path = (QFileDialog.getExistingDirectory(self, title) if directory else
+                    QFileDialog.getOpenFileName(self, title, filter=(
+                        "录像 (*.mp4 *.mkv *.avi *.mov)" if video else "图像 (*.png *.jpg *.jpeg *.bmp)"
+                    ))[0])
+            if path:
+                field.setText(path)
+        button.clicked.connect(browse)
+        return field
+
+    def button(self, form, title, callback):
+        button = QPushButton(title)
+        button.setMinimumHeight(36)
+        button.clicked.connect(callback)
+        form.addRow(button)
+
+    def number(self, form, label, value, low, high, step=1):
+        field = QSpinBox()
+        field.setRange(low, high)
+        field.setSingleStep(step)
+        field.setValue(value)
+        form.addRow(label, field)
+        return field
+
+    def text_row(self, form):
+        label = QLabel()
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        form.addRow(label)
+        return label
+
+    def result_table(self, headers):
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(23)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        table.hide()
+        return table
+
+    def fill_results(self, table, rows):
+        table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column, value in enumerate(row):
+                item = QTableWidgetItem(value)
+                if column:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(row_index, column, item)
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height()
+                             + table.verticalHeader().length() + 2 * table.frameWidth() + 2)
+        table.show()
+
+    def preview_row(self, form):
+        label = self.text_row(form)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return label
+
+    def show_image(self, label, image, height_limit=None, width_limit=None):
+        h, w = image.shape[:2]
+        qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
+        label.setPixmap(QPixmap.fromImage(qt_image).scaled(
+            width_limit or max(360, self.width()-76), height_limit or max(220, self.height()-350),
+            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+
+    def run(self, work, done):
+        if self.live is not None:
+            self.status.setText("请先停止连续深度。")
+            return
+        self.tabs.setEnabled(False)
+        self.status.setText("正在处理…")
+        self.task = Task(work, self)
+
+        def success(value):
+            self.status.setText("完成")
+            done(value)
+
+        def finished():
+            self.tabs.setEnabled(True)
+            self.task.deleteLater()
+            self.task = None
+
+        self.task.result.connect(success)
+        self.task.failure.connect(self.status.setText)
+        self.task.finished.connect(finished)
+        self.task.start()
+
+    def closeEvent(self, event):
+        if self.task is not None or self.live is not None:
+            if self.live is not None:
+                self.live.requestInterruption()
+            self.status.setText("正在处理。请等待当前步骤完成。")
+            event.ignore()
+        else:
+            super().closeEvent(event)

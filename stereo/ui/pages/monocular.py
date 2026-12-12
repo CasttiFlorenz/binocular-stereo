@@ -1,0 +1,170 @@
+"""单目标定 page of the shared desktop window."""
+
+import cv2 as cv
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
+from ... import core
+
+
+class MonocularPage:
+    def build_monocular_page(self):
+        form = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
+        settings = QGroupBox("棋盘格参数")
+        settings_row = QHBoxLayout(settings)
+        self.cols = QSpinBox()
+        self.rows = QSpinBox()
+        for field, default in ((self.cols, 9), (self.rows, 6)):
+            field.setRange(3, 30)
+            field.setValue(default)
+        self.square = QDoubleSpinBox()
+        self.square.setRange(0.1, 1000)
+        self.square.setValue(22.2)
+        self.square.setSuffix(" mm")
+        for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长", self.square)):
+            label = QLabel(text)
+            label.setBuddy(field)
+            settings_row.addWidget(label)
+            settings_row.addWidget(field)
+        settings_row.addStretch()
+        calibrate = QPushButton("开始单目标定")
+        calibrate.clicked.connect(self.calibrate_mono)
+        settings_row.addWidget(calibrate)
+        form.addRow(settings)
+        form.addRow(QLabel("内角点是黑白格交点；边长请填写打印后单格的实测尺寸。"))
+
+        panels = QHBoxLayout()
+        summary = QGroupBox("标定摘要")
+        summary_layout = QVBoxLayout(summary)
+        self.mono_info = QLabel("完成标定后显示左右相机的参数。")
+        self.mono_info.setWordWrap(True)
+        self.mono_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        summary_layout.addWidget(self.mono_info)
+        self.mono_table = self.result_table(("参数", "左相机", "右相机"))
+        summary_layout.addWidget(self.mono_table)
+        summary_layout.addStretch()
+        panels.addWidget(summary, 2)
+        details = QGroupBox("逐图检查")
+        details_layout = QVBoxLayout(details)
+        results = QHBoxLayout()
+        self.result_eye = QComboBox()
+        self.result_eye.addItems(["Left · 左相机", "Right · 右相机"])
+        self.result_photo = QComboBox()
+        self.result_eye.setEnabled(False)
+        self.result_photo.setEnabled(False)
+        results.addWidget(self.result_eye)
+        results.addWidget(self.result_photo, 1)
+        details_layout.addLayout(results)
+        self.result_info = QLabel("标定后选择相机与照片，查看角点和单图误差。")
+        self.result_info.setWordWrap(True)
+        details_layout.addWidget(self.result_info)
+        self.mono_preview = QLabel()
+        self.mono_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        details_layout.addWidget(self.mono_preview, 1)
+        panels.addWidget(details, 3)
+        form.addRow(panels)
+        self.accept_mono = QPushButton("确认使用已检出图像")
+        self.accept_mono.setEnabled(False)
+        self.accept_mono.clicked.connect(self.confirm_mono)
+        summary_layout.addWidget(self.accept_mono)
+        self.result_eye.currentIndexChanged.connect(self.load_mono_results)
+        self.result_photo.currentIndexChanged.connect(self.show_mono_result)
+
+    def calibrate_mono(self):
+        if self.data is None:
+            self.status.setText("请先导入校准图对。")
+            return
+        pattern, square = (self.cols.value(), self.rows.value()), self.square.value()
+
+        def done(value):
+            self.mono = None
+            self.pending_mono = value
+            self.result_pattern = pattern
+            self.model = self.output = None
+            self.stereo_table.hide()
+            self.reset_rect_browser()
+            for label in (self.rect_preview, self.depth_preview):
+                label.clear()
+            self.mono_info.clear()
+            labels = ("使用图像", "重投影 RMS（px）", "焦距 fx（px）", "焦距 fy（px）",
+                      "主点 cx（px）", "主点 cy（px）", "径向 k1", "径向 k2",
+                      "径向 k3", "切向 p1", "切向 p2")
+            columns = []
+            for rms, k, d, points, _ in value[2]:
+                focal_and_center = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
+                coefficients = d.ravel()[[0, 1, 4, 2, 3]]
+                columns.append([f"{len(points)} / {len(self.data)}", f"{rms:.3f}",
+                                *(f"{v:.2f}" for v in focal_and_center),
+                                *(f"{v:+.5f}" for v in coefficients)])
+            self.fill_results(self.mono_table, list(zip(labels, *columns)))
+            missing = [
+                (side, index, pair[side].name)
+                for side in (0, 1) for index, pair in enumerate(self.data)
+                if pair[side].stem not in value[2][side][3]
+            ]
+            self.load_mono_results()
+            if missing:
+                side, index, _ = missing[0]
+                self.result_eye.setCurrentIndex(side)
+                self.result_photo.setCurrentIndex(index)
+                summary = "、".join(f"{('Left', 'Right')[side]} {name}" for side, _, name in missing)
+                self.mono_info.setText(f"待检查：{summary}")
+                self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
+                self.accept_mono.setEnabled(True)
+            else:
+                self.confirm_mono()
+
+        self.run(lambda: core.mono(self.data, pattern, square), done)
+
+    def confirm_mono(self):
+        if self.pending_mono is None:
+            return
+        self.mono, self.pending_mono = self.pending_mono, None
+        self.accept_mono.setEnabled(False)
+        self.status.setText("单目标定结果已确认，可以进行双目标定。")
+
+    def load_mono_results(self):
+        result = self.pending_mono or self.mono
+        ready = result is not None
+        self.result_eye.setEnabled(ready)
+        self.result_photo.setEnabled(ready)
+        self.result_photo.blockSignals(True)
+        self.result_photo.clear()
+        if ready:
+            eye = self.result_eye.currentIndex()
+            corners = result[2][eye][3]
+            for pair in self.data:
+                path = pair[eye]
+                status = "已标定" if path.stem in corners else "未检出"
+                self.result_photo.addItem(f"{path.name} · {status}", path)
+        self.result_photo.blockSignals(False)
+        self.show_mono_result()
+
+    def show_mono_result(self):
+        path = self.result_photo.currentData()
+        result = self.pending_mono or self.mono
+        if result is None or path is None:
+            self.result_info.clear()
+            self.mono_preview.clear()
+            return
+        side = self.result_eye.currentIndex()
+        _, _, _, corners, diagnostics = result[2][side]
+        try:
+            image = core.read(path)
+        except (OSError, ValueError, cv.error) as error:
+            self.mono_preview.clear()
+            self.result_info.setText(str(error))
+            return
+        if path.stem in corners:
+            measured = corners[path.stem]
+            projected, rms = diagnostics[path.stem]
+            cv.drawChessboardCorners(image, self.result_pattern, measured, True)
+            for x, y in np.rint(projected.reshape(-1, 2)).astype(int):
+                cv.drawMarker(image, (int(x), int(y)), (255, 255, 255), markerSize=10)
+            self.result_info.setText(
+                f"{path.name} · {len(measured)} 个角点 · 单图 RMS {rms:.3f} px"
+                "\n彩色点为检测位置，白色十字为模型预测位置。"
+            )
+        else:
+            self.result_info.setText(f"{path.name} · 未检出完整棋盘格 · 未用于拟合")
+        self.show_image(self.mono_preview, image, 300, max(280, self.width() * 53 // 100))
