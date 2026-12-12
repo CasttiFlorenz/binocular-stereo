@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QGroupBox, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget,
+    QAbstractItemView, QGroupBox, QHeaderView, QLabel, QLineEdit, QPushButton,
+    QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -172,6 +173,8 @@ class App(QWidget):
         self.mono_info.setWordWrap(True)
         self.mono_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary_layout.addWidget(self.mono_info)
+        self.mono_table = self.result_table(("参数", "左相机", "右相机"))
+        summary_layout.addWidget(self.mono_table)
         summary_layout.addStretch()
         panels.addWidget(summary, 2)
         details = QGroupBox("逐图检查")
@@ -202,7 +205,8 @@ class App(QWidget):
 
         form = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
-        self.stereo_info = self.text_row(form)
+        self.stereo_table = self.result_table(("指标", "结果"))
+        form.addRow(self.stereo_table)
         self.rect_preview = self.preview_row(form)
 
         form = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
@@ -277,6 +281,31 @@ class App(QWidget):
         form.addRow(label)
         return label
 
+    def result_table(self, headers):
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(23)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        table.hide()
+        return table
+
+    def fill_results(self, table, rows):
+        table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column, value in enumerate(row):
+                item = QTableWidgetItem(value)
+                if column:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(row_index, column, item)
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height()
+                             + table.verticalHeader().length() + 2 * table.frameWidth() + 2)
+        table.show()
+
     def preview_row(self, form):
         label = self.text_row(form)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -324,7 +353,9 @@ class App(QWidget):
             self.pending_mono = None
             self.accept_mono.setEnabled(False)
             self.load_mono_results()
-            for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
+            self.mono_table.hide()
+            self.stereo_table.hide()
+            for label in (self.mono_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
             self.pair_index = 0
             self.show_import_pair(sample)
@@ -367,17 +398,21 @@ class App(QWidget):
             self.pending_mono = value
             self.result_pattern = pattern
             self.model = self.output = None
-            for label in (self.stereo_info, self.rect_preview, self.depth_preview):
+            self.stereo_table.hide()
+            for label in (self.rect_preview, self.depth_preview):
                 label.clear()
-            self.mono_info.setText("\n\n".join(
-                f"{side}相机 · 使用 {len(points)}/{len(self.data)} 张\n"
-                f"重投影 RMS：{rms:.3f} px\n"
-                f"焦距 fx, fy：{k[0,0]:.1f}, {k[1,1]:.1f} px\n"
-                f"主点 cx, cy：{k[0,2]:.1f}, {k[1,2]:.1f} px\n"
-                f"径向 k1, k2, k3：{', '.join(f'{d.ravel()[i]:.5f}' for i in (0, 1, 4))}\n"
-                f"切向 p1, p2：{', '.join(f'{d.ravel()[i]:.5f}' for i in (2, 3))}"
-                for side, (rms, k, d, points, _) in zip(("左", "右"), value[2])
-            ))
+            self.mono_info.clear()
+            labels = ("使用图像", "重投影 RMS（px）", "焦距 fx（px）", "焦距 fy（px）",
+                      "主点 cx（px）", "主点 cy（px）", "径向 k1", "径向 k2",
+                      "径向 k3", "切向 p1", "切向 p2")
+            columns = []
+            for rms, k, d, points, _ in value[2]:
+                focal_and_center = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
+                coefficients = d.ravel()[[0, 1, 4, 2, 3]]
+                columns.append([f"{len(points)} / {len(self.data)}", f"{rms:.3f}",
+                                *(f"{v:.2f}" for v in focal_and_center),
+                                *(f"{v:+.5f}" for v in coefficients)])
+            self.fill_results(self.mono_table, list(zip(labels, *columns)))
             missing = [
                 (side, index, pair[side].name)
                 for side in (0, 1) for index, pair in enumerate(self.data)
@@ -389,7 +424,7 @@ class App(QWidget):
                 self.result_eye.setCurrentIndex(side)
                 self.result_photo.setCurrentIndex(index)
                 summary = "、".join(f"{('Left', 'Right')[side]} {name}" for side, _, name in missing)
-                self.mono_info.setText(self.mono_info.text() + f"\n待检查：{summary}")
+                self.mono_info.setText(f"待检查：{summary}")
                 self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
                 self.accept_mono.setEnabled(True)
             else:
@@ -468,10 +503,13 @@ class App(QWidget):
             self.output = None
             self.depth_preview.clear()
             m = self.model
-            self.stereo_info.setText(
-                f"使用 {m['count']} 对 · RMS {m['rms']:.3f} px · 基线 {np.linalg.norm(m['t']):.2f} mm\n"
-                f"标定样本校正后纵差 P95 {m['vertical']:.3f} px\nT (mm) = {m['t'].ravel()}"
-            )
+            self.fill_results(self.stereo_table, [
+                ("使用图对", str(m["count"])),
+                ("联合重投影 RMS（px）", f"{m['rms']:.3f}"),
+                ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
+                ("标定图校正后纵差 P95（px）", f"{m['vertical']:.3f}"),
+                ("平移 Tx, Ty, Tz（mm）", ", ".join(f"{v:+.3f}" for v in m["t"].ravel())),
+            ])
             self.show_image(self.rect_preview, sample)
 
         self.run(work, done)
