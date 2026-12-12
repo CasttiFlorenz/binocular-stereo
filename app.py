@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QHeaderView, QLabel, QLayout, QLineEdit, QPushButton, QScrollArea,
+    QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from stereo import core
@@ -92,16 +93,22 @@ class App(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("双目视觉 · 标定与重建")
-        self.resize(1100, 740)
+        self.resize(1100, 820)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
         self.pending_mono = None
         self.pair_index = 0
         self.root = Path(__file__).resolve().parent
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 18, 24, 18)
+        layout.setSpacing(12)
+        heading = QLabel("双目视觉工作台")
+        heading.setObjectName("heading")
+        layout.addWidget(heading)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
         self.status = QLabel("按顺序完成导入、标定和重建。")
+        self.status.setObjectName("status")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
@@ -131,7 +138,10 @@ class App(QWidget):
         for side in ("Left", "Right"):
             column = QVBoxLayout()
             title = QLabel(side)
+            title.setObjectName("previewTitle")
             view = QLabel()
+            view.setObjectName("preview")
+            view.setMinimumHeight(180)
             for label in (title, view):
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 column.addWidget(label)
@@ -141,15 +151,25 @@ class App(QWidget):
         form.addRow(preview_row)
 
         form = self.page("单目标定", "输入完整棋盘格的内角点数和实测单格边长。")
-        self.cols = self.number(form, "内角点长边", 9, 3, 30)
-        self.rows = self.number(form, "内角点短边", 6, 3, 30)
+        self.cols = QSpinBox()
+        self.rows = QSpinBox()
+        for field, value in ((self.cols, 9), (self.rows, 6)):
+            field.setRange(3, 30)
+            field.setValue(value)
         self.square = QDoubleSpinBox()
         self.square.setRange(0.1, 1000)
         self.square.setValue(22.2)
         self.square.setSuffix(" mm")
-        form.addRow("单格边长", self.square)
+        board_fields = QHBoxLayout()
+        for title, field in (("长边角点", self.cols), ("短边角点", self.rows), ("单格边长", self.square)):
+            label = QLabel(title)
+            label.setBuddy(field)
+            board_fields.addWidget(label)
+            board_fields.addWidget(field, 1)
+        form.addRow(board_fields)
         self.button(form, "分别标定左右相机", self.calibrate_mono)
         self.mono_info = self.text_row(form)
+        self.mono_table = self.table(form, ("参数", "左相机", "右相机"))
         results = QHBoxLayout()
         self.result_eye = QComboBox()
         self.result_eye.addItems(["Left · 左相机", "Right · 右相机"])
@@ -171,6 +191,7 @@ class App(QWidget):
         form = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
         self.stereo_info = self.text_row(form)
+        self.stereo_table = self.table(form, ("指标", "结果"))
         self.rect_preview = self.preview_row(form)
 
         form = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
@@ -200,11 +221,46 @@ class App(QWidget):
 
     def page(self, title, hint):
         tab = QWidget()
-        self.tabs.addTab(tab, title)
+        tab.setObjectName("page")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(tab)
+        self.tabs.addTab(scroll, title)
         form = QFormLayout(tab)
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         form.setContentsMargins(20, 20, 20, 20)
-        form.addRow(QLabel(hint))
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(9)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        description = QLabel(hint)
+        description.setObjectName("hint")
+        description.setWordWrap(True)
+        form.addRow(description)
         return form
+
+    def table(self, form, columns):
+        table = QTableWidget(0, len(columns))
+        table.setHorizontalHeaderLabels(columns)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(27)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.hide()
+        form.addRow(table)
+        return table
+
+    def set_rows(self, table, rows):
+        table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            for column, value in enumerate(row):
+                item = QTableWidgetItem(value)
+                if column:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                table.setItem(row_index, column, item)
+        table.show()
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height() + len(rows) * 27 + 4)
 
     def path_row(self, form, title, default="", directory=False, video=False):
         field = QLineEdit(str(default))
@@ -226,6 +282,7 @@ class App(QWidget):
 
     def button(self, form, title, callback):
         button = QPushButton(title)
+        button.setProperty("primary", True)
         button.setMinimumHeight(36)
         button.clicked.connect(callback)
         form.addRow(button)
@@ -248,6 +305,7 @@ class App(QWidget):
     def preview_row(self, form):
         label = self.text_row(form)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setObjectName("preview")
         return label
 
     def show_image(self, label, image, height_limit=None, width_limit=None):
@@ -291,6 +349,8 @@ class App(QWidget):
             self.mono = self.model = self.output = None
             self.pending_mono = None
             self.accept_mono.setEnabled(False)
+            self.mono_table.hide()
+            self.stereo_table.hide()
             self.load_mono_results()
             for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
@@ -337,12 +397,20 @@ class App(QWidget):
             self.model = self.output = None
             for label in (self.stereo_info, self.rect_preview, self.depth_preview):
                 label.clear()
-            self.mono_info.setText("\n".join(
-                f"{side}：检出 {len(points)}/{len(self.data)} 张，RMS {rms:.3f} px，"
-                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，主点 ({k[0,2]:.1f}, {k[1,2]:.1f}) px，"
-                f"畸变 {np.round(d.ravel(), 5)}"
-                for side, (rms, k, d, points, _) in zip(("左", "右"), value[2])
-            ))
+            self.stereo_table.hide()
+            self.mono_info.setText("内参与畸变参数")
+            columns = []
+            for rms, k, d, points, _ in value[2]:
+                distortion = d.ravel()
+                columns.append((
+                    f"{len(points)} / {len(self.data)}", f"{rms:.3f}",
+                    f"{k[0,0]:.2f}, {k[1,1]:.2f}", f"{k[0,2]:.2f}, {k[1,2]:.2f}",
+                    ", ".join(f"{distortion[i]:+.5f}" for i in (0, 1, 4)),
+                    ", ".join(f"{distortion[i]:+.5f}" for i in (2, 3)),
+                ))
+            metrics = ("使用图像", "重投影 RMS（px）", "焦距 fx, fy（px）", "主点 cx, cy（px）",
+                       "径向 k1, k2, k3", "切向 p1, p2")
+            self.set_rows(self.mono_table, list(zip(metrics, *columns)))
             missing = [
                 (side, index, pair[side].name)
                 for side in (0, 1) for index, pair in enumerate(self.data)
@@ -433,10 +501,14 @@ class App(QWidget):
             self.output = None
             self.depth_preview.clear()
             m = self.model
-            self.stereo_info.setText(
-                f"使用 {m['count']} 对 · RMS {m['rms']:.3f} px · 基线 {np.linalg.norm(m['t']):.2f} mm\n"
-                f"标定样本校正后纵差 P95 {m['vertical']:.3f} px\nT (mm) = {m['t'].ravel()}"
-            )
+            self.stereo_info.setText("双目校正质量")
+            self.set_rows(self.stereo_table, [
+                ("使用图对", str(m["count"])),
+                ("联合重投影 RMS（px）", f"{m['rms']:.3f}"),
+                ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
+                ("校正后纵差 P95（px）", f"{m['vertical']:.3f}"),
+                ("平移 Tx, Ty, Tz（mm）", ", ".join(f"{v:+.3f}" for v in m["t"].ravel())),
+            ])
             self.show_image(self.rect_preview, sample)
 
         self.run(work, done)
@@ -558,6 +630,7 @@ class App(QWidget):
 
 if __name__ == "__main__":
     app = QApplication([])
+    app.setStyleSheet((Path(__file__).with_name("theme.qss")).read_text(encoding="utf-8-sig"))
     window = App()
     window.show()
     app.exec()
