@@ -5,6 +5,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 from ... import core
+from ..widgets import ImagePreview
 
 
 class ImportPage:
@@ -35,7 +36,7 @@ class ImportPage:
         for side in ("Left", "Right"):
             column = QVBoxLayout()
             title = QLabel(side)
-            view = QLabel()
+            view = ImagePreview("等待导入")
             for label in (title, view):
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 column.addWidget(label)

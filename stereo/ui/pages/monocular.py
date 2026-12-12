@@ -5,6 +5,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
 from ... import core
+from ..widgets import ImagePreview
 
 
 class MonocularPage:
@@ -58,8 +59,7 @@ class MonocularPage:
         self.result_info = QLabel("标定后选择相机与照片，查看角点和单图误差。")
         self.result_info.setWordWrap(True)
         details_layout.addWidget(self.result_info)
-        self.mono_preview = QLabel()
-        self.mono_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mono_preview = ImagePreview("标定后可查看角点")
         details_layout.addWidget(self.mono_preview, 1)
         panels.addWidget(details, 3)
         form.addRow(panels)

@@ -1,0 +1,66 @@
+"""Native Qt navigation and scalable image previews."""
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget
+
+
+class WorkspacePages(QStackedWidget):
+    def __init__(self, navigation):
+        super().__init__()
+        self.navigation = navigation
+        self.navigation.currentRowChanged.connect(self.select)
+        self.currentChanged.connect(self.navigation.setCurrentRow)
+
+    def addTab(self, widget, title):
+        item = QListWidgetItem(title)
+        item.setSizeHint(QSize(0, 34))
+        self.navigation.addItem(item)
+        index = self.addWidget(widget)
+        if index == 0:
+            self.navigation.setCurrentRow(0)
+        return index
+
+    def select(self, index):
+        if index >= 0 and self.isTabEnabled(index):
+            self.setCurrentIndex(index)
+        else:
+            self.navigation.setCurrentRow(self.currentIndex())
+
+    def isTabEnabled(self, index):
+        if not 0 <= index < self.count():
+            return False
+        item = self.navigation.item(index)
+        return item is not None and bool(item.flags() & Qt.ItemFlag.ItemIsEnabled)
+
+    def setTabEnabled(self, index, enabled):
+        item = self.navigation.item(index)
+        flags = item.flags()
+        item.setFlags(flags | Qt.ItemFlag.ItemIsEnabled if enabled else flags & ~Qt.ItemFlag.ItemIsEnabled)
+
+    def tabText(self, index):
+        return self.navigation.item(index).text()
+
+
+class ImagePreview(QLabel):
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(140)
+
+    def paintEvent(self, event):
+        pixmap = self.pixmap()
+        if pixmap is None or pixmap.isNull():
+            super().paintEvent(event)
+            return
+        area = self.contentsRect()
+        target = pixmap.size()
+        target.scale(area.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        if target.isEmpty():
+            return
+        frame = pixmap.scaled(target, Qt.AspectRatioMode.KeepAspectRatio,
+                              Qt.TransformationMode.SmoothTransformation)
+        painter = QPainter(self)
+        painter.drawPixmap(area.center().x() - frame.width() // 2,
+                           area.center().y() - frame.height() // 2, frame)

@@ -6,8 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QLabel, QLayout, QLineEdit, QListWidget, QPushButton, QScrollArea, QSpinBox,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .pages.depth import DepthPage
@@ -16,37 +16,92 @@ from .pages.live import LivePage
 from .pages.monocular import MonocularPage
 from .pages.stereo import StereoPage
 from .workers import Task
+from .widgets import ImagePreview, WorkspacePages
 
 
 class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("双目视觉 · 标定与重建")
-        self.resize(1100, 740)
+        self.resize(1180, 780)
+        self.setMinimumSize(760, 520)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
         self.pending_mono = None
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
-        self.tabs = QTabWidget()
-        layout.addWidget(self.tabs)
+        layout.setContentsMargins(14, 12, 14, 10)
+        body = QHBoxLayout()
+        body.setSpacing(14)
+        sidebar = QVBoxLayout()
+        title = QLabel("双目视觉")
+        font = title.font()
+        font.setPointSize(font.pointSize() + 5)
+        font.setBold(True)
+        title.setFont(font)
+        self.navigation = QListWidget()
+        self.navigation.setAccessibleName("实验步骤")
+        self.navigation.setFixedWidth(155)
+        self.navigation.setSpacing(4)
+        sidebar.addWidget(title)
+        sidebar.addWidget(self.navigation, 1)
+        body.addLayout(sidebar)
+        self.tabs = WorkspacePages(self.navigation)
+        body.addWidget(self.tabs, 1)
+        layout.addLayout(body, 1)
+        footer = QHBoxLayout()
         self.status = QLabel("按顺序完成导入、标定和重建。")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        footer.addWidget(self.status, 1)
+        self.previous_step = QPushButton("上一步")
+        self.next_step = QPushButton("下一步")
+        self.previous_step.clicked.connect(lambda: self.move_step(-1))
+        self.next_step.clicked.connect(lambda: self.move_step(1))
+        footer.addWidget(self.previous_step)
+        footer.addWidget(self.next_step)
+        layout.addLayout(footer)
 
         self.build_import_page()
         self.build_monocular_page()
         self.build_stereo_page()
         self.build_live_page()
         self.build_depth_page()
+        self.tabs.currentChanged.connect(self.update_step_controls)
+        self.update_step_controls()
+
+    def move_step(self, offset):
+        target = self.tabs.currentIndex() + offset
+        if self.task is None and self.tabs.isTabEnabled(target):
+            self.tabs.setCurrentIndex(target)
+
+    def update_step_controls(self):
+        index = self.tabs.currentIndex()
+        ready = self.task is None
+        self.previous_step.setEnabled(ready and index > 0 and self.tabs.isTabEnabled(index - 1))
+        self.next_step.setEnabled(ready and self.tabs.isTabEnabled(index + 1))
 
     def page(self, title, hint):
         tab = QWidget()
-        self.tabs.addTab(tab, title)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidget(tab)
+        self.tabs.addTab(scroll, title)
         form = QFormLayout(tab)
-        form.setContentsMargins(20, 20, 20, 20)
-        form.addRow(QLabel(hint))
+        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        form.setContentsMargins(12, 12, 16, 16)
+        form.setVerticalSpacing(12)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        heading = QLabel(title)
+        font = heading.font()
+        font.setPointSize(font.pointSize() + 6)
+        font.setBold(True)
+        heading.setFont(font)
+        form.addRow(heading)
+        description = QLabel(hint)
+        description.setWordWrap(True)
+        form.addRow(description)
         return form
 
     def path_row(self, form, title, default="", directory=False, video=False):
@@ -114,13 +169,17 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         table.show()
 
     def preview_row(self, form):
-        label = self.text_row(form)
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label = ImagePreview()
+        form.addRow(label)
         return label
 
     def show_image(self, label, image, height_limit=None, width_limit=None):
         h, w = image.shape[:2]
         qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
+        if isinstance(label, ImagePreview):
+            label.setFixedHeight(height_limit or 250)
+            label.setPixmap(QPixmap.fromImage(qt_image))
+            return
         label.setPixmap(QPixmap.fromImage(qt_image).scaled(
             width_limit or max(360, self.width()-76), height_limit or max(220, self.height()-350),
             Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
@@ -132,6 +191,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.tabs.setEnabled(False)
         self.status.setText("正在处理…")
         self.task = Task(work, self)
+        self.navigation.setEnabled(False)
+        self.update_step_controls()
 
         def success(value):
             self.status.setText("完成")
@@ -141,6 +202,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             self.tabs.setEnabled(True)
             self.task.deleteLater()
             self.task = None
+            self.navigation.setEnabled(True)
+            self.update_step_controls()
 
         self.task.result.connect(success)
         self.task.failure.connect(self.status.setText)

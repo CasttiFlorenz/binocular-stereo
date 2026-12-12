@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from ...images import save_capture
 from ..native_camera import open_stereo_module
 from ..obs_snapshot import ObsSnapshot
+from ..widgets import ImagePreview
 from ..workers import Live
 
 
@@ -22,9 +23,9 @@ class LivePage:
         )
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
-        self.live_path = self.path_row(form, "测试录像（可选）", video=True)
         self.capture_dir = self.root / "captures"
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.live_button = QPushButton("打开摄像头")
         self.live_button.clicked.connect(self.toggle_live)
         self.take_photo = QPushButton("拍照并保存左右图")
@@ -42,7 +43,9 @@ class LivePage:
         for control in (self.live_button, self.take_photo, self.obs_button, folder, self.depth_enabled):
             actions.addWidget(control)
         form.addRow(actions)
+        self.live_path = self.path_row(form, "测试录像（可选）", video=True)
         options = QHBoxLayout()
+        options.setSpacing(12)
         self.camera_view = QComboBox()
         self.camera_view.addItems(["左右双目", "左目原图", "右目原图"])
         self.camera_view.currentIndexChanged.connect(self.show_camera_pair)
@@ -57,6 +60,7 @@ class LivePage:
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
         previews = QHBoxLayout()
+        previews.setSpacing(12)
         self.raw_preview = self.live_view(previews, "摄像头原图", "等待摄像头画面")
         self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
         form.addRow(previews)
@@ -71,9 +75,8 @@ class LivePage:
     def live_view(self, row, title, placeholder):
         group = QGroupBox(title)
         layout = QVBoxLayout(group)
-        view = QLabel(placeholder)
-        view.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        view.setMinimumHeight(250)
+        view = ImagePreview(placeholder)
+        view.setFixedHeight(275)
         layout.addWidget(view)
         row.addWidget(group, 1)
         return view
@@ -196,6 +199,7 @@ class LivePage:
         self.live.finished.connect(self.live_finished)
         for index in range(self.tabs.count()):
             self.tabs.setTabEnabled(index, index == self.capture_tab)
+        self.update_step_controls()
         self.live_path.setEnabled(False)
         self.live_button.setText("停止采集")
         self.status.setText("等待同步模组的左右拼接画面…")
@@ -247,6 +251,7 @@ class LivePage:
             self.native_camera = None
         for index in range(self.tabs.count()):
             self.tabs.setTabEnabled(index, True)
+        self.update_step_controls()
         self.live_path.setEnabled(True)
         self.live_button.setText("打开摄像头")
         self.live_button.setEnabled(True)
