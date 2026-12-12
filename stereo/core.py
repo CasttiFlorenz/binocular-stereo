@@ -28,7 +28,7 @@ def pairs(left, right):
     return [(a[key], b[key]) for key in sorted(a)]
 
 
-def mono(dataset, pattern, square):
+def mono(dataset, pattern, square, selected=None):
     board = np.zeros((pattern[0] * pattern[1], 3), np.float32)
     board[:, :2] = np.mgrid[:pattern[0], :pattern[1]].T.reshape(-1, 2) * square
     results = []
@@ -38,6 +38,8 @@ def mono(dataset, pattern, square):
         corners = {}
         for pair in dataset:
             path = pair[side]
+            if selected is not None and path.stem not in selected[side]:
+                continue
             image = read(path)
             current = image.shape[1::-1]
             if size is not None and current != size:

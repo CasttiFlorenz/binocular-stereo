@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from stereo import core
@@ -95,6 +95,8 @@ class App(QWidget):
         self.resize(1100, 740)
         self.task = self.data = self.mono = self.model = self.output = None
         self.live = None
+        self.selected = [set(), set()]
+        self.mono_pattern = None
         self.root = Path(__file__).resolve().parent
         layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -112,7 +114,7 @@ class App(QWidget):
         self.button(form, "检查并导入图对", self.import_pairs)
         self.import_preview = self.preview_row(form)
 
-        form = self.page("单目标定", "输入完整棋盘格的内角点数和实测单格边长。")
+        form = self.page("单目标定", "切换左右相机，点文件名预览，勾选要参与标定的照片。")
         self.cols = self.number(form, "内角点长边", 9, 3, 30)
         self.rows = self.number(form, "内角点短边", 6, 3, 30)
         self.square = QDoubleSpinBox()
@@ -120,9 +122,19 @@ class App(QWidget):
         self.square.setValue(22.2)
         self.square.setSuffix(" mm")
         form.addRow("单格边长", self.square)
+        self.eye = QComboBox()
+        self.eye.addItems(["左相机", "右相机"])
+        form.addRow("查看相机", self.eye)
+        self.photos = QListWidget()
+        self.photos.setMaximumHeight(135)
+        form.addRow("候选图像", self.photos)
+        self.selection_info = self.text_row(form)
         self.button(form, "分别标定左右相机", self.calibrate_mono)
         self.mono_info = self.text_row(form)
         self.mono_preview = self.preview_row(form)
+        self.eye.currentIndexChanged.connect(self.load_eye)
+        self.photos.currentItemChanged.connect(self.preview_photo)
+        self.photos.itemChanged.connect(self.select_photo)
 
         form = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
@@ -244,33 +256,97 @@ class App(QWidget):
 
         def done(value):
             self.data, sample = value
+            self.selected = [{pair[side].stem for pair in self.data} for side in (0, 1)]
             self.mono = self.model = self.output = None
             for label in (self.mono_info, self.stereo_info, self.mono_preview, self.rect_preview, self.depth_preview):
                 label.clear()
+            self.load_eye()
             self.show_image(self.import_preview, sample)
             self.status.setText(f"已导入 {len(self.data)} 对。下一步打开「单目标定」。")
 
         self.run(work, done)
+
+    def load_eye(self):
+        self.photos.blockSignals(True)
+        self.photos.clear()
+        side = self.eye.currentIndex()
+        for pair in self.data or ():
+            path = pair[side]
+            item = QListWidgetItem(path.name)
+            item.setData(Qt.ItemDataRole.UserRole, path)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if path.stem in self.selected[side]
+                else Qt.CheckState.Unchecked
+            )
+            self.photos.addItem(item)
+        self.photos.blockSignals(False)
+        self.photos.setCurrentRow(0)
+        self.update_selection_info()
+
+    def update_selection_info(self):
+        self.selection_info.setText(
+            f"左选中 {len(self.selected[0])} 张 · 右选中 {len(self.selected[1])} 张"
+            f" · 共同编号 {len(self.selected[0] & self.selected[1])} 对"
+        )
+
+    def select_photo(self, item):
+        path = item.data(Qt.ItemDataRole.UserRole)
+        selected = self.selected[self.eye.currentIndex()]
+        if item.checkState() == Qt.CheckState.Checked:
+            selected.add(path.stem)
+        else:
+            selected.discard(path.stem)
+        self.mono = self.model = self.output = None
+        for label in (self.mono_info, self.stereo_info, self.rect_preview,
+                      self.depth_preview, self.cloud_preview, self.live_preview):
+            label.clear()
+        self.update_selection_info()
+        self.preview_photo(self.photos.currentItem())
+        self.status.setText("照片选择已更新，请重新标定。")
+
+    def preview_photo(self, item, _previous=None):
+        if item is None:
+            self.mono_preview.clear()
+            return
+        path = item.data(Qt.ItemDataRole.UserRole)
+        try:
+            image = core.read(path)
+        except (OSError, ValueError, cv.error) as error:
+            self.mono_preview.clear()
+            self.status.setText(str(error))
+            return
+        if self.mono is not None:
+            corners = self.mono[2][self.eye.currentIndex()][3].get(path.stem)
+            if corners is not None:
+                cv.drawChessboardCorners(image, self.mono_pattern, corners, True)
+        self.show_image(self.mono_preview, image, 225)
 
     def calibrate_mono(self):
         if self.data is None:
             self.status.setText("请先导入校准图对。")
             return
         pattern, square = (self.cols.value(), self.rows.value()), self.square.value()
+        selected = [names.copy() for names in self.selected]
+        if any(len(names) < 3 for names in selected):
+            self.status.setText("左右相机各需至少选中三张图。")
+            return
 
         def done(value):
             self.mono = value
+            self.mono_pattern = pattern
             self.model = self.output = None
             for label in (self.stereo_info, self.rect_preview, self.depth_preview):
                 label.clear()
-            self.show_image(self.mono_preview, value[3])
+            self.preview_photo(self.photos.currentItem())
             self.mono_info.setText("\n".join(
-                f"{side}：检出 {len(points)}/{len(self.data)} 张，RMS {rms:.3f} px，"
-                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，畸变 {np.round(d.ravel(), 5)}"
-                for side, (rms, k, d, points) in zip(("左", "右"), value[2])
+                f"{side}：检出 {len(points)}/{len(names)} 张，RMS {rms:.3f} px，"
+                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，畸变 {np.round(d.ravel(), 5)}；"
+                f"未检出：{', '.join(sorted(names - points.keys())) or '无'}"
+                for side, names, (rms, k, d, points) in zip(("左", "右"), selected, value[2])
             ))
 
-        self.run(lambda: core.mono(self.data, pattern, square), done)
+        self.run(lambda: core.mono(self.data, pattern, square, selected), done)
 
     def calibrate_stereo(self):
         if self.mono is None:
