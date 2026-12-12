@@ -1,1 +1,1 @@
-"""Qt user interface for binocular stereo."""
+"""提供双目视觉桌面应用的 Qt 界面。"""

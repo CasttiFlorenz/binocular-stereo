@@ -1,5 +1,7 @@
-"""Stereo workbench visual system."""
+"""定义桌面应用的配色、样式与标识绘制。"""
+
 from pathlib import Path
+
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 

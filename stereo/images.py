@@ -1,4 +1,4 @@
-"""Read images and pair files by stem."""
+"""读取图像、匹配左右图对并保存相机原始帧。"""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,17 +26,23 @@ def pairs(left, right):
 
     a, b = indexed(left), indexed(right)
     if not a or a.keys() != b.keys():
-        raise ValueError(f"左右文件名需一一对应。仅左：{sorted(a.keys()-b.keys())}；仅右：{sorted(b.keys()-a.keys())}")
+        raise ValueError(
+            f"左右文件名需一一对应。仅左：{sorted(a.keys() - b.keys())}；仅右：{sorted(b.keys() - a.keys())}"
+        )
     return [(a[key], b[key]) for key in sorted(a)]
 
 
 def save_capture(directory, pair):
-    """Publish a complete numbered pair after both PNGs have been written."""
+    """两张 PNG 均写入成功后，发布完整且编号唯一的图对目录。"""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    numbers = [int(entry.name[5:]) for entry in directory.iterdir()
-               if entry.name.startswith("pair_") and entry.name[5:].isascii()
-               and entry.name[5:].isdecimal()]
+    numbers = [
+        int(entry.name[5:])
+        for entry in directory.iterdir()
+        if entry.name.startswith("pair_")
+        and entry.name[5:].isascii()
+        and entry.name[5:].isdecimal()
+    ]
     number = max(numbers, default=0) + 1
     with TemporaryDirectory(prefix=".capture-", dir=directory) as staging:
         prepared = Path(staging) / "pair"

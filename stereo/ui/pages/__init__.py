@@ -1,1 +1,1 @@
-"""Pages shared by the desktop window."""
+"""提供桌面应用各步骤的页面实现。"""

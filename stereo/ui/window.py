@@ -1,13 +1,27 @@
-"""Desktop window, shared state and common Qt controls."""
+"""组装桌面窗口，管理共享状态、任务和页面导航。"""
 
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLayout, QLineEdit, QListView, QPushButton, QScrollArea, QSpinBox,
-    QSizePolicy, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QListView,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .pages.depth import DepthPage
@@ -15,9 +29,9 @@ from .pages.import_pairs import ImportPage
 from .pages.live import LivePage
 from .pages.monocular import MonocularPage
 from .pages.stereo import StereoPage
-from .theme import LensMark, STYLE
-from .workers import Task
+from .theme import STYLE, LensMark
 from .widgets import ImagePreview, MetricTable, StepNavigation, WorkspacePages
+from .workers import Task
 
 
 class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
@@ -33,7 +47,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.pending_mono = None
         self.capture_completed = False
         self.last_capture = None
-        self.depth_settings = (656, 300, 3000)
+        self.depth_settings = (300, 3000)
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
@@ -81,10 +95,13 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         imported = bool(self.data)
         monocular = imported and self.mono is not None
         calibrated = monocular and self.model is not None
-        ready = (True, imported, monocular, calibrated, calibrated and self.capture_completed)
+        # 查看历史 PLY 无需提前标定或连接相机。
+        ready = (True, imported, monocular, calibrated, True)
         self.navigation.setEnabled(False)
         for index, allowed in enumerate(ready):
-            self.tabs.setTabEnabled(index, allowed and (self.live is None or index == self.capture_tab))
+            self.tabs.setTabEnabled(
+                index, allowed and (self.live is None or index == self.capture_tab)
+            )
         self.navigation.setCurrentRow(self.tabs.currentIndex())
         self.navigation.setEnabled(self.task is None)
         self.update_step_controls()
@@ -148,7 +165,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         splitter.setStretchFactor(1, 1)
         return forms
 
-    def path_row(self, form, title, default="", directory=False, video=False):
+    def path_row(self, form, title, default=""):
         field = QLineEdit(str(default))
         field.setMinimumWidth(0)
         field.setToolTip(field.text())
@@ -162,12 +179,10 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         form.addRow(title, row)
 
         def browse():
-            path = (QFileDialog.getExistingDirectory(self, title) if directory else
-                    QFileDialog.getOpenFileName(self, title, filter=(
-                        "录像 (*.mp4 *.mkv *.avi *.mov)" if video else "图像 (*.png *.jpg *.jpeg *.bmp)"
-                    ))[0])
+            path = QFileDialog.getExistingDirectory(self, title)
             if path:
                 field.setText(path)
+
         button.clicked.connect(browse)
         return field
 
@@ -179,14 +194,6 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         button.clicked.connect(callback)
         form.addRow(button)
         return button
-
-    def number(self, form, label, value, low, high, step=1):
-        field = QSpinBox()
-        field.setRange(low, high)
-        field.setSingleStep(step)
-        field.setValue(value)
-        form.addRow(label, field)
-        return field
 
     def text_row(self, form):
         label = QLabel()
@@ -218,26 +225,31 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 item.setToolTip(value)
                 table.setItem(row_index, column, item)
-        table.setFixedHeight(table.horizontalHeader().sizeHint().height()
-                             + table.verticalHeader().length() + 2 * table.frameWidth() + 6)
+        table.setFixedHeight(
+            table.horizontalHeader().sizeHint().height()
+            + table.verticalHeader().length()
+            + 2 * table.frameWidth()
+            + 6
+        )
         table.show()
         table.fit_columns()
 
-    def preview_row(self, form):
-        label = ImagePreview()
-        label.expand_viewport()
-        form.addWidget(label)
-        return label
-
     def show_image(self, label, image, height_limit=None, width_limit=None):
+        # 左右目切片可能不连续；即使指定行跨度，PySide 仍要求缓冲区在内存中连续。
+        image = np.ascontiguousarray(image)
         h, w = image.shape[:2]
         qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
         if isinstance(label, ImagePreview):
             label.setPixmap(QPixmap.fromImage(qt_image))
             return
-        label.setPixmap(QPixmap.fromImage(qt_image).scaled(
-            width_limit or max(360, self.width()-76), height_limit or max(220, self.height()-350),
-            Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        label.setPixmap(
+            QPixmap.fromImage(qt_image).scaled(
+                width_limit or max(360, self.width() - 76),
+                height_limit or max(220, self.height() - 350),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
 
     def run(self, work, done):
         if self.live is not None:
@@ -260,7 +272,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             self.sync_workflow()
 
         self.task.result.connect(success)
-        self.task.failure.connect(self.status.setText)
+        self.task.failure.connect(self.inference_failed)
         self.task.finished.connect(finished)
         self.task.start()
 
@@ -271,4 +283,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             self.status.setText("正在处理。请等待当前步骤完成。")
             event.ignore()
         else:
+            from ..inference_process import get_engine
+
+            get_engine().close()
+            self.cloud_preview.close_viewer()
             super().closeEvent(event)

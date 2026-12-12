@@ -1,9 +1,20 @@
-"""单目标定 page of the shared desktop window."""
+"""配置棋盘参数并执行左右相机的单目标定。"""
 
 import cv2 as cv
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+)
+
 from ... import core
 from ..widgets import ImagePreview, pager
 
@@ -21,7 +32,11 @@ class MonocularPage:
         self.square = QDoubleSpinBox()
         self.square.setRange(0.1, 1000)
         self.square.setValue(22.2)
-        for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长 (mm)", self.square)):
+        for text, field in (
+            ("横向内角点", self.cols),
+            ("纵向内角点", self.rows),
+            ("单格边长 (mm)", self.square),
+        ):
             label = QLabel(text)
             label.setBuddy(field)
             settings_row.addRow(label, field)
@@ -70,9 +85,19 @@ class MonocularPage:
         self.result_eye.currentIndexChanged.connect(self.load_mono_results)
         self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
-    mono_labels = ("使用图像", "RMS (px)", "fx (px)", "fy (px)",
-                   "cx (px)", "cy (px)", "径向 k1", "径向 k2",
-                   "径向 k3", "切向 p1", "切向 p2")
+    mono_labels = (
+        "使用图像",
+        "RMS (px)",
+        "fx (px)",
+        "fy (px)",
+        "cx (px)",
+        "cy (px)",
+        "径向 k1",
+        "径向 k2",
+        "径向 k3",
+        "切向 p1",
+        "切向 p2",
+    )
 
     def clear_mono_table(self):
         self.fill_results(self.mono_table, [(name, "", "") for name in self.mono_labels])
@@ -101,13 +126,19 @@ class MonocularPage:
             for rms, k, d, points, _ in value[2]:
                 focal_and_center = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
                 coefficients = d.ravel()[[0, 1, 4, 2, 3]]
-                columns.append([f"{len(points)} / {len(self.data)}", f"{rms:.3f}",
-                                *(f"{v:.2f}" for v in focal_and_center),
-                                *(f"{v:+.5f}" for v in coefficients)])
+                columns.append(
+                    [
+                        f"{len(points)} / {len(self.data)}",
+                        f"{rms:.3f}",
+                        *(f"{v:.2f}" for v in focal_and_center),
+                        *(f"{v:+.5f}" for v in coefficients),
+                    ]
+                )
             self.fill_results(self.mono_table, list(zip(self.mono_labels, *columns)))
             missing = [
                 (side, index, pair[side].name)
-                for side in (0, 1) for index, pair in enumerate(self.data)
+                for side in (0, 1)
+                for index, pair in enumerate(self.data)
                 if pair[side].stem not in value[2][side][3]
             ]
             self.load_mono_results()
@@ -115,7 +146,9 @@ class MonocularPage:
                 side, index, _ = missing[0]
                 self.result_eye.setCurrentIndex(side)
                 self.result_photo.setCurrentIndex(index)
-                summary = "、".join(f"{('Left', 'Right')[side]} {name}" for side, _, name in missing)
+                summary = "、".join(
+                    f"{('Left', 'Right')[side]} {name}" for side, _, name in missing
+                )
                 self.mono_info.show()
                 self.mono_info.setText(f"待检查：{summary}")
                 self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
@@ -150,14 +183,14 @@ class MonocularPage:
                 path = pair[eye]
                 status = "已标定" if path.stem in corners else "未检出"
                 self.result_photo.addItem(f"{path.name}（{status}）", path)
-            self.result_photo.setCurrentIndex(min(index, self.result_photo.count()-1))
+            self.result_photo.setCurrentIndex(min(index, self.result_photo.count() - 1))
         self.result_photo.blockSignals(False)
         self.show_mono_result()
 
     def show_mono_result(self):
         index = self.result_photo.currentIndex()
         self.previous_mono.setEnabled(index > 0)
-        self.next_mono.setEnabled(0 <= index < self.result_photo.count()-1)
+        self.next_mono.setEnabled(0 <= index < self.result_photo.count() - 1)
         path = self.result_photo.currentData()
         result = self.pending_mono or self.mono
         if result is None or path is None:

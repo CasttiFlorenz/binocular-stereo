@@ -1,3 +1,14 @@
+# 桌面界面、双目标定、神经网络推理与点云显示所需的运行依赖。
 numpy
 opencv-python
 PySide6
+open3d
+torch==2.6.0
+torchvision==0.21.0
+timm
+einops
+omegaconf
+scipy
+scikit-image
+imageio
+pyyaml

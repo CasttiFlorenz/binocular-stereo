@@ -1,10 +1,11 @@
-"""双目标定 page of the shared desktop window."""
+"""执行双目联合标定并显示校正预览与误差指标。"""
 
 import cv2 as cv
 import numpy as np
 from PySide6.QtWidgets import QComboBox
-from ..widgets import ImagePreview, pager
+
 from ... import core
+from ..widgets import ImagePreview, pager
 
 
 class StereoPage:
@@ -24,8 +25,11 @@ class StereoPage:
 
     def calibrate_stereo(self):
         if self.mono is None:
-            self.status.setText("请先在单目标定页检查漏检图并确认结果。"
-                                if self.pending_mono is not None else "请先完成单目标定。")
+            self.status.setText(
+                "请先在单目标定页检查漏检图并确认结果。"
+                if self.pending_mono is not None
+                else "请先完成单目标定。"
+            )
             return
 
         def done(model):
@@ -39,15 +43,20 @@ class StereoPage:
             m = self.model
             rotation_vector, _ = cv.Rodrigues(m["r"])
             rotation_angle = np.degrees(np.linalg.norm(rotation_vector))
-            self.fill_results(self.stereo_table, [
-                ("使用图对", str(m["count"])),
-                ("重投影 RMS (px)", f"{m['rms']:.3f}"),
-                ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
-                ("相对旋转角（°）", f"{rotation_angle:.3f}"),
-                ("纵差 P95 (px)", f"{m['vertical']:.3f}"),
-                *[(f"平移 {axis}（mm）", f"{value:+.3f}")
-                  for axis, value in zip(("Tx", "Ty", "Tz"), m["t"].ravel())],
-            ])
+            self.fill_results(
+                self.stereo_table,
+                [
+                    ("使用图对", str(m["count"])),
+                    ("重投影 RMS (px)", f"{m['rms']:.3f}"),
+                    ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
+                    ("相对旋转角（°）", f"{rotation_angle:.3f}"),
+                    ("纵差 P95 (px)", f"{m['vertical']:.3f}"),
+                    *[
+                        (f"平移 {axis}（mm）", f"{value:+.3f}")
+                        for axis, value in zip(("Tx", "Ty", "Tz"), m["t"].ravel())
+                    ],
+                ],
+            )
             self.rect_pair.blockSignals(True)
             self.rect_pair.clear()
             for left, _ in self.data:
@@ -79,5 +88,5 @@ class StereoPage:
             self.status.setText(str(error))
             return
         for row in range(80, preview.shape[0], 80):
-            cv.line(preview, (0, row), (preview.shape[1]-1, row), (0, 240, 130), 2)
+            cv.line(preview, (0, row), (preview.shape[1] - 1, row), (0, 240, 130), 2)
         self.show_image(self.rect_preview, preview, 250)

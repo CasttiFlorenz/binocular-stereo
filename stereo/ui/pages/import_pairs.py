@@ -1,15 +1,16 @@
-"""导入图对 page of the shared desktop window."""
+"""导入左右图像目录并预览匹配的图对。"""
 
 import cv2 as cv
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QImageReader, QPixmap
 from PySide6.QtWidgets import QComboBox, QGroupBox, QHBoxLayout, QListWidget, QVBoxLayout
+
 from ... import core
 from ..widgets import ImagePreview, pager
 
 
 class PairLayout(QHBoxLayout):
-    """Use the larger fit for two landscape camera frames."""
+    """根据可用空间在横向和纵向图对布局之间切换。"""
 
     def setGeometry(self, rect):
         wide = rect.width() > 1.65 * rect.height()
@@ -30,10 +31,8 @@ class ImportPage:
         self.pair_list.hide()
         form, workspace = self.page("导入图对", self.pair_list)
         existing = self.root / "assets"
-        if not (existing / "left").is_dir() or not (existing / "right").is_dir():
-            existing = self.root.parent / "CameraCalibration"
-        self.left = self.path_row(form, "左图目录", existing / "left", directory=True)
-        self.right = self.path_row(form, "右图目录", existing / "right", directory=True)
+        self.left = self.path_row(form, "左图目录", existing / "left")
+        self.right = self.path_row(form, "右图目录", existing / "right")
         self.button(form, "检查并导入图对", self.import_pairs)
         self.thumb_timer = QTimer(self)
         self.thumb_timer.timeout.connect(self.load_thumbnail)

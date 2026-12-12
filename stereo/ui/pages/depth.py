@@ -1,12 +1,22 @@
-"""Generate and export an interactive color point cloud."""
+"""管理单帧点云重建、历史结果和点云显示。"""
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtWidgets import QFileDialog, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+)
 
 from ... import core
+from ...inference_process import get_engine
 from ..point_cloud import PointCloudView
 from ..widgets import ImagePreview
 
@@ -15,7 +25,18 @@ class DepthPage:
     def build_depth_page(self):
         form, workspace = self.page("深度与点云")
         self.cloud_input_dir = None
-        self.button(form, "选择图对目录…", self.choose_cloud_pair)
+        raw_button = self.button(form, "从原始左右图重建…", self.choose_cloud_pair)
+        raw_button.setObjectName("")
+        hint = self.text_row(form)
+        hint.setText(
+            "可选：选择同时包含 left.png、right.png 的原始相机图目录，例如 captures/pair_xxxxxx。不要选择已校正的 reconstructions 输出。"
+        )
+        history = self.button(form, "打开已有点云…", self.open_existing_cloud)
+        history.setObjectName("")
+        history_hint = self.text_row(form)
+        history_hint.setText(
+            "查看历史：选择 reconstructions/cloud_xxxxxxxx 中的 cloud_m.ply；同目录 calibration.npz 用于恢复相机视角。无需重新推理。"
+        )
         self.cloud_input_label = self.text_row(form)
         self.cloud_input_label.setText("默认使用最近拍摄的图对或最后一帧实时深度。")
         self.button(form, "输出三维点云", self.calculate)
@@ -29,14 +50,36 @@ class DepthPage:
         form.addRow(self.cloud_stats)
         self.update_cloud_stats()
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("左键旋转，右键平移，滚轮缩放"), 1)
-        reset = QPushButton("重置视角")
+        controls.addWidget(QLabel("Open3D 完整点云；可在右侧交互或单独放大"), 1)
+        reset = QPushButton("恢复相机正视角")
         controls.addWidget(reset)
         workspace.addLayout(controls)
         self.cloud_preview = PointCloudView()
         self.cloud_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         reset.clicked.connect(self.cloud_preview.reset_view)
         workspace.addWidget(self.cloud_preview, 1)
+
+    def open_existing_cloud(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开已有点云 PLY", str(self.root / "reconstructions"), "点云 (*.ply)"
+        )
+        if not path:
+            return
+        folder = Path(path).parent
+        calibration = folder / "calibration.npz"
+        self.cloud_preview.set_cloud_path(path, calibration if calibration.is_file() else None)
+        self.cloud_input_label.setText("历史点云：" + Path(path).name)
+        self.cloud_input_label.setToolTip(path)
+        self.update_cloud_stats()
+        preview = folder / "depth.png"
+        if preview.is_file():
+            self.show_image(self.cloud_depth, core.read(preview))
+        else:
+            self.cloud_depth.setText("该点云没有配套深度预览")
+        self.status.setText(
+            "已打开历史点云；不重新推理。"
+            + ("" if calibration.is_file() else " 无配套标定，使用默认正视角。")
+        )
 
     def update_cloud_stats(self, result=None):
         count = coverage = median = "—"
@@ -45,8 +88,9 @@ class DepthPage:
             count = f"{valid.sum():,}"
             coverage = f"{valid.mean():.1%}"
             median = f"{np.median(depth[valid]) / 1000:.3f} m"
-        self.fill_results(self.cloud_stats, [
-            ("有效点数", count), ("有效像素", coverage), ("中位深度", median)])
+        self.fill_results(
+            self.cloud_stats, [("有效点数", count), ("有效像素", coverage), ("中位深度", median)]
+        )
 
     def choose_cloud_pair(self):
         directory = QFileDialog.getExistingDirectory(
@@ -57,6 +101,20 @@ class DepthPage:
         folder = Path(directory)
         if not all((folder / name).is_file() for name in ("left.png", "right.png")):
             self.status.setText("该目录需要包含 left.png 和 right.png。")
+            return
+        if (folder / "cloud_m.ply").is_file() or (folder / "calibration_original.npz").is_file():
+            self.status.setText(
+                "这是已重建的输出目录，请用“打开已有点云”选择其中的 PLY；此处只接受原始左右图。"
+            )
+            return
+        try:
+            if self.model is not None and any(
+                core.read(folder / name).shape[1::-1] != tuple(self.model["size"])
+                for name in ("left.png", "right.png")
+            ):
+                raise ValueError("原始图尺寸与当前标定不一致，请选择原始相机图或重新标定。")
+        except (ValueError, OSError) as error:
+            self.status.setText(str(error))
             return
         self.clear_cloud_result()
         self.cloud_input_dir = folder
@@ -77,29 +135,51 @@ class DepthPage:
         if self.model is None or (captured is None and self.output is None):
             self.status.setText("请先保存左右图或采集有效深度。")
             return
-        search, near, far = self.depth_settings
+        near, far = self.depth_settings
+        try:
+            scale = (
+                self.apply_depth_options()
+                if captured is not None
+                else self.scale_choice.currentData()
+            )
+        except (ValueError, RuntimeError) as error:
+            self.inference_failed(str(error))
+            return
         model, previous = self.model, self.output
         live_pair = self.valid_pair
         folder = self.root / "reconstructions" / f"cloud_{uuid4().hex[:8]}"
 
         def work():
-            if captured is None and live_pair is None:
+            if captured is None and previous is not None:
                 images, result = previous
+                working_model = core.depth_model(model, images[0].shape[1::-1])
             else:
-                pair = live_pair if captured is None else [
-                    core.read(captured / name) for name in ("left.png", "right.png")
-                ]
-                images = core.rectify(pair, model)
+                pair = (
+                    live_pair
+                    if captured is None
+                    else [core.read(captured / name) for name in ("left.png", "right.png")]
+                )
+                images, working_model = core.prepare_depth(core.rectify(pair, model), model, scale)
                 result = core.reconstruct(
-                    images, model, core.matcher(search), near, far,
-                    reverse_engine=core.matcher(search, minimum=1-search),
+                    images,
+                    working_model,
+                    near,
+                    far,
+                    engine=get_engine(),
                 )
             if not result[3].any() and captured is None and previous is not None:
                 images, result = previous
             if not result[3].any():
                 raise ValueError("没有有效三维点。请拍摄有纹理且在 0.3–3 m 范围内的物体。")
             core.export(folder, images, result)
-            np.savez(folder / "calibration.npz", **{k: v for k, v in model.items() if k != "maps"})
+            np.savez(folder / "calibration.npz", **working_model)
+            np.savez(
+                folder / "calibration_original.npz",
+                **{k: v for k, v in model.items() if k != "maps"},
+            )
+            (folder / "inference.json").write_text(
+                json.dumps(get_engine().last_info, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             return images, result
 
         def done(value):
@@ -112,7 +192,9 @@ class DepthPage:
                 self.cloud_input_label.setText(f"最近有效深度帧   {width} × {height}")
             images, (_, _, xyz, valid, preview) = value
             self.show_image(self.cloud_depth, preview)
-            self.cloud_preview.set_cloud(xyz, images[0], valid)
-            self.status.setText(f"已导出 {np.count_nonzero(valid):,} 个彩色点：{folder / 'cloud_m.ply'}")
+            self.cloud_preview.set_cloud_path(folder / "cloud_m.ply", folder / "calibration.npz")
+            self.status.setText(
+                f"已导出 {np.count_nonzero(valid):,} 个彩色点：{folder / 'cloud_m.ply'}"
+            )
 
         self.run(work, done)

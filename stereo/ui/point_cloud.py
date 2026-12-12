@@ -1,90 +1,161 @@
-"""Interactive, CPU-rendered preview of a colored point cloud."""
+"""将 Open3D 原生窗口嵌入 Qt，并管理独立查看窗口。"""
 
-import numpy as np
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter
-from PySide6.QtWidgets import QWidget
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtGui import QWindow
+from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+
+
+def window_for_pid(pid):
+    if sys.platform != "win32" or not pid:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.windll.user32
+    found = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    user.EnumWindows(callback_type(visit), 0)
+    return found[0] if found else None
 
 
 class PointCloudView(QWidget):
     def __init__(self):
         super().__init__()
-        self.setMinimumHeight(285)
-        self.points = np.empty((0, 3))
-        self.colors = np.empty((0, 3), dtype=np.uint8)
-        self.radius = 1.0
-        self.anchor = None
-        self.reset_view()
+        self.cloud_path = self.calibration_path = None
+        self.container = self.native_window = None
+        self.layout_box = QVBoxLayout(self)
+        self.message = QLabel("输出点云或打开已有 PLY 后，在此显示全部有效点。")
+        self.message.setWordWrap(True)
+        self.layout_box.addWidget(self.message)
+        self.open_button = QPushButton("单独窗口放大查看")
+        self.open_button.setEnabled(False)
+        self.open_button.clicked.connect(self.open_cloud)
+        self.layout_box.addWidget(self.open_button)
+        self.output_log = ""
+        self.process = self.make_process()
+        self.external = self.make_process()
+        self.poll = QTimer(self)
+        self.poll.setInterval(100)
+        self.poll.timeout.connect(self.attach_window)
 
-    def set_cloud(self, xyz, bgr, valid):
-        indices = np.flatnonzero(valid)
-        stride = max(1, (len(indices) + 119999) // 120000)
-        indices = indices[::stride]
-        self.points = xyz.reshape(-1, 3)[indices]
-        self.colors = bgr.reshape(-1, 3)[indices]
-        if len(self.points):
-            bounds = np.percentile(self.points, [2, 98], axis=0)
-            self.points = self.points - bounds.mean(axis=0)
-            self.radius = max(float(np.max(bounds[1, :2] - bounds[0, :2])) / 2, 1.0)
-        self.reset_view()
+    def make_process(self):
+        process = QProcess(self)
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(lambda: self.read_log(process))
+        process.errorOccurred.connect(
+            lambda _: self.message.setText("Open3D 启动失败：" + process.errorString())
+        )
+        process.finished.connect(lambda code, _: self.on_finished(process, code))
+        return process
+
+    def read_log(self, process):
+        self.output_log = (
+            self.output_log + bytes(process.readAllStandardOutput()).decode(errors="replace")
+        )[-6000:]
+
+    def on_finished(self, process, code):
+        self.read_log(process)
+        if process is self.process:
+            self.poll.stop()
+            self.remove_container()
+        if code:
+            self.message.setText("Open3D 退出，可重新打开。详情：" + self.output_log[-1500:])
+
+    def start_process(self, process):
+        args = ["-B", "-m", "stereo.point_cloud_viewer", "--cloud", str(self.cloud_path.resolve())]
+        if sys.platform == "win32":
+            # 先在父窗口所在显示器创建查看器，减少多显示器 DPI 不同导致的缩放问题。
+            import ctypes
+            from ctypes import wintypes
+
+            rect = wintypes.RECT()
+            get_rect = ctypes.windll.user32.GetWindowRect
+            get_rect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+            get_rect(int(self.window().winId()), ctypes.byref(rect))
+            args += ["--window-x", str(max(0, rect.left)), "--window-y", str(max(0, rect.top))]
+        if self.calibration_path is not None and self.calibration_path.is_file():
+            args += ["--calibration", str(self.calibration_path.resolve())]
+        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+        process.start(sys.executable, args)
+
+    def set_cloud_path(self, cloud_path, calibration_path=None):
+        self.close_viewer()
+        self.cloud_path = Path(cloud_path)
+        self.calibration_path = Path(calibration_path) if calibration_path else None
+        self.output_log = ""
+        self.open_button.setEnabled(True)
+        self.message.setText(
+            "正在载入完整点云… 左键旋转，Shift+左键平移，滚轮缩放；F/R 恢复正视角。"
+        )
+        self.start_process(self.process)
+        self.attempts = 0
+        if sys.platform == "win32":
+            self.poll.start()
+        else:
+            self.message.setText("本平台使用独立 Open3D 窗口显示。")
+
+    def attach_window(self):
+        self.attempts += 1
+        hwnd = window_for_pid(int(self.process.processId()))
+        if hwnd:
+            self.poll.stop()
+            self.native_window = QWindow.fromWinId(int(hwnd))
+            self.container = QWidget.createWindowContainer(self.native_window, self)
+            self.container.setMinimumSize(240, 180)
+            self.layout_box.insertWidget(1, self.container, 1)
+            self.container.show()
+            self.message.setText("完整点云：左键旋转，Shift+左键平移，滚轮缩放；F/R 恢复正视角。")
+        elif self.attempts >= 600:
+            self.poll.stop()
+            self.message.setText(
+                "内嵌窗口未就绪。可用“单独窗口放大查看”；详情：" + self.output_log[-1000:]
+            )
+
+    def open_cloud(self):
+        if self.cloud_path is not None:
+            self.stop_process(self.external)
+            self.start_process(self.external)
 
     def reset_view(self):
-        self.yaw = self.pitch = 0.0
-        self.zoom = 1.0
-        self.pan = QPointF()
-        self.update()
+        if self.cloud_path is not None:
+            self.set_cloud_path(self.cloud_path, self.calibration_path)
+
+    def remove_container(self):
+        if self.container is not None:
+            self.container.hide()
+            self.container.deleteLater()
+            self.container = self.native_window = None
+
+    @staticmethod
+    def stop_process(process):
+        if process.state() != QProcess.ProcessState.NotRunning:
+            process.terminate()
+            if not process.waitForFinished(1000):
+                process.kill()
+                process.waitForFinished(1000)
+
+    def close_viewer(self):
+        self.poll.stop()
+        self.stop_process(self.process)
+        self.stop_process(self.external)
+        self.remove_container()
 
     def clear_cloud(self):
-        self.points = np.empty((0, 3))
-        self.colors = np.empty((0, 3), dtype=np.uint8)
-        self.reset_view()
-
-    def mousePressEvent(self, event):
-        self.anchor = event.position()
-        event.accept()
-
-    def mouseReleaseEvent(self, event):
-        self.anchor = None
-        event.accept()
-
-    def mouseMoveEvent(self, event):
-        if self.anchor is None:
-            return
-        delta = event.position() - self.anchor
-        self.anchor = event.position()
-        if event.buttons() & Qt.MouseButton.LeftButton:
-            self.yaw += delta.x() * 0.009
-            self.pitch += delta.y() * 0.009
-        elif event.buttons() & (Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton):
-            self.pan += delta
-        self.update()
-
-    def wheelEvent(self, event):
-        self.zoom = float(np.clip(self.zoom * 1.18 ** (event.angleDelta().y() / 120), 0.15, 25))
-        self.update()
-        event.accept()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#20242a"))
-        width, height = self.width(), self.height()
-        if not len(self.points):
-            painter.setPen(QColor("#e5e7eb"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无有效点云")
-            return
-        x, y, z = self.points.T
-        horizontal = x*np.cos(self.yaw) + z*np.sin(self.yaw)
-        forward = z*np.cos(self.yaw) - x*np.sin(self.yaw)
-        vertical = y*np.cos(self.pitch) - forward*np.sin(self.pitch)
-        depth = forward*np.cos(self.pitch) + y*np.sin(self.pitch)
-        scale = min(width, height) * 0.48 * self.zoom / self.radius
-        cols = np.rint(horizontal * scale + width / 2 + self.pan.x()).astype(int)
-        rows = np.rint(vertical * scale + height / 2 + self.pan.y()).astype(int)
-        visible = np.flatnonzero((cols >= 0) & (cols < width) & (rows >= 0) & (rows < height))
-        ordered = visible[np.argsort(depth[visible])]
-        _, nearest = np.unique(rows[ordered] * width + cols[ordered], return_index=True)
-        points = ordered[nearest]
-        canvas = np.full((height, width, 3), (42, 36, 32), np.uint8)
-        canvas[rows[points], cols[points]] = self.colors[points]
-        image = QImage(canvas.data, width, height, canvas.strides[0], QImage.Format.Format_BGR888)
-        painter.drawImage(0, 0, image)
+        self.close_viewer()
+        self.cloud_path = self.calibration_path = None
+        self.open_button.setEnabled(False)
+        self.message.setText("输出点云或打开已有 PLY 后，在此显示全部有效点。")

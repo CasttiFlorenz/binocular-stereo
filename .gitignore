@@ -1,6 +1,36 @@
+# 本地开发材料与私有配置
+/dev/
+/config.local.json
+.env
+.env.*
+!.env.example
+
+# Python 环境与缓存
 __pycache__/
+*.py[cod]
 .venv/
-*.pyc
-reconstruction_*/
-captures/
-reconstructions/
+.pytest_cache/
+.ruff_cache/
+*.log
+
+# 采集与重建输出
+/captures/
+/reconstructions/
+/reconstruction_*/
+
+# 外部源码、模型与本机编译产物
+/third_party/
+/external/
+/stereo-models/
+/weights/
+/models/
+*.pth
+*.pt
+*.onnx
+*.engine
+*.plan
+/engines/
+/.torch_cache/
+/.triton_cache/
+/.triton/
+/torch_compile_debug/

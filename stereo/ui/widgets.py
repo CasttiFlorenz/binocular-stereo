@@ -1,9 +1,17 @@
-"""Native Qt navigation and scalable image previews."""
+"""提供步骤导航、图像预览和指标表格等界面组件。"""
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QToolButton
-from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget, QTableWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QSizePolicy,
+    QStackedWidget,
+    QTableWidget,
+    QToolButton,
+)
 
 
 class Chevron(QToolButton):
@@ -22,9 +30,9 @@ class Chevron(QToolButton):
             if not self.isEnabled():
                 color = "#d3d4d7"
             p.setPen(QPen(QColor(color), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            x = 14 + 4*self.step
+            x = 14 + 4 * self.step
             for y in (20, 36):
-                p.drawLine(28-x, y, x, 28)
+                p.drawLine(28 - x, y, x, 28)
 
 
 def pager(content, picker):
@@ -38,11 +46,16 @@ def pager(content, picker):
         layout.addWidget(content, 1)
     layout.addWidget(nxt)
     for button in (prev, nxt):
-        button.clicked.connect(lambda checked=False, step=button.step:
-                               picker.setCurrentIndex(picker.currentIndex()+step))
+        button.clicked.connect(
+            lambda checked=False, step=button.step: picker.setCurrentIndex(
+                picker.currentIndex() + step
+            )
+        )
+
     def sync():
         prev.setEnabled(picker.currentIndex() > 0)
-        nxt.setEnabled(0 <= picker.currentIndex() < picker.count()-1)
+        nxt.setEnabled(0 <= picker.currentIndex() < picker.count() - 1)
+
     picker.currentIndexChanged.connect(sync)
     sync()
     return layout, prev, nxt
@@ -80,7 +93,7 @@ class WorkspacePages(QStackedWidget):
         self.currentChanged.connect(self.navigation.setCurrentRow)
 
     def addTab(self, widget, title):
-        item = QListWidgetItem(f"{self.count()+1:02}   {title}")
+        item = QListWidgetItem(f"{self.count() + 1:02}   {title}")
         item.setData(Qt.ItemDataRole.UserRole, title)
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setSizeHint(QSize(112, 52))
@@ -105,7 +118,9 @@ class WorkspacePages(QStackedWidget):
     def setTabEnabled(self, index, enabled):
         item = self.navigation.item(index)
         flags = item.flags()
-        item.setFlags(flags | Qt.ItemFlag.ItemIsEnabled if enabled else flags & ~Qt.ItemFlag.ItemIsEnabled)
+        item.setFlags(
+            flags | Qt.ItemFlag.ItemIsEnabled if enabled else flags & ~Qt.ItemFlag.ItemIsEnabled
+        )
 
     def tabText(self, index):
         return self.navigation.item(index).data(Qt.ItemDataRole.UserRole)
@@ -140,8 +155,9 @@ class ImagePreview(QLabel):
         target.scale(area.size(), Qt.AspectRatioMode.KeepAspectRatio)
         if target.isEmpty():
             return
-        frame = pixmap.scaled(target, Qt.AspectRatioMode.KeepAspectRatio,
-                              Qt.TransformationMode.SmoothTransformation)
+        frame = pixmap.scaled(
+            target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
         painter = QPainter(self)
         x = area.center().x() - frame.width() // 2
         y = area.center().y() - frame.height() // 2

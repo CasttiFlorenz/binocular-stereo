@@ -1,12 +1,17 @@
-"""Native Qt camera capture for the USB side-by-side stereo module."""
+"""使用 Qt 采集 USB 双目模组的左右拼接画面。"""
 
 from queue import Empty, Full, Queue
+from time import monotonic
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import (
-    QCamera, QMediaCaptureSession, QMediaDevices, QVideoFrameFormat, QVideoSink,
+    QCamera,
+    QMediaCaptureSession,
+    QMediaDevices,
+    QVideoFrameFormat,
+    QVideoSink,
 )
 
 
@@ -24,6 +29,8 @@ class NativeCamera(QObject):
     def __init__(self, device, size, parent=None):
         super().__init__(parent)
         self.frames = Queue(maxsize=1)
+        self.latest = None
+        self.last_read_timestamp = 0.0
         self.size = size
         self.camera = QCamera(device, self)
         self.session = QMediaCaptureSession(self)
@@ -32,14 +39,24 @@ class NativeCamera(QObject):
         self.session.setVideoSink(self.sink)
         self.sink.videoFrameChanged.connect(self.receive)
         self.camera.errorOccurred.connect(lambda _, message: self.failed.emit(message))
-        modes = [mode for mode in device.videoFormats()
-                 if (mode.resolution().width(), mode.resolution().height()) == size]
+        modes = [
+            mode
+            for mode in device.videoFormats()
+            if (mode.resolution().width(), mode.resolution().height()) == size
+        ]
         if not modes:
-            raise ValueError(f"Windows 未向程序提供 {size[0]}×{size[1]} 的原生模式。请检查是否被其他应用占用。")
+            raise ValueError(
+                f"Windows 未向程序提供 {size[0]}×{size[1]} 的原生模式。请检查是否被其他应用占用。"
+            )
         jpeg = QVideoFrameFormat.PixelFormat.Format_Jpeg
-        mode = max(modes, key=lambda item: (
-            item.minFrameRate() <= 30 <= item.maxFrameRate(), item.pixelFormat() == jpeg, item.maxFrameRate()
-        ))
+        mode = max(
+            modes,
+            key=lambda item: (
+                item.minFrameRate() <= 30 <= item.maxFrameRate(),
+                item.pixelFormat() == jpeg,
+                item.maxFrameRate(),
+            ),
+        )
         self.camera.setCameraFormat(mode)
 
     def start(self):
@@ -47,26 +64,32 @@ class NativeCamera(QObject):
 
     def stop(self):
         self.camera.stop()
+        self.session.setCamera(None)
+        self.session.setVideoSink(None)
+        self.latest = None
 
     def receive(self, frame):
+        timestamp = monotonic()
         image = frame.toImage().convertToFormat(QImage.Format.Format_BGR888)
         if image.isNull():
             return
         height, width = image.height(), image.width()
         pixels = np.frombuffer(image.constBits(), np.uint8).reshape(height, image.bytesPerLine())
-        bgr = pixels[:, :width*3].reshape(height, width, 3).copy()
+        bgr = pixels[:, : width * 3].reshape(height, width, 3).copy()
+        self.latest = bgr, timestamp
         try:
-            self.frames.put_nowait(bgr)
+            self.frames.put_nowait((bgr, timestamp))
         except Full:
             try:
                 self.frames.get_nowait()
             except Empty:
                 pass
-            self.frames.put_nowait(bgr)
+            self.frames.put_nowait((bgr, timestamp))
 
     def read(self):
         try:
-            return True, self.frames.get(timeout=0.25)
+            frame, self.last_read_timestamp = self.frames.get(timeout=0.25)
+            return True, frame
         except Empty:
             return False, None
 
@@ -74,5 +97,7 @@ class NativeCamera(QObject):
 def open_stereo_module(size, parent=None):
     device = stereo_device(QMediaDevices.videoInputs())
     if device is None:
-        raise ValueError("Windows 没有找到同步模组 USB Camera（1BCF:0B15）。请检查 USB 连接并关闭占用相机的程序。")
+        raise ValueError(
+            "Windows 没有找到同步模组 USB Camera（1BCF:0B15）。请检查 USB 连接并关闭占用相机的程序。"
+        )
     return NativeCamera(device, size, parent)
