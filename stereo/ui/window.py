@@ -38,8 +38,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.build_import_page()
         self.build_monocular_page()
         self.build_stereo_page()
-        self.build_depth_page()
         self.build_live_page()
+        self.build_depth_page()
 
     def page(self, title, hint):
         tab = QWidget()

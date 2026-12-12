@@ -27,12 +27,14 @@ class Task(QThread):
 class Live(QThread):
     failure = Signal(str)
 
-    def __init__(self, source, model, search, near, far, parent):
+    def __init__(self, source, model, search, near, far, parent, *, depth_enabled=True):
         super().__init__(parent)
         self.source = source
         self.model = model
         self.settings = search, near, far
         self.latest = None
+        self.raw_pair = None
+        self.depth_enabled = depth_enabled
         self.fps = 0.0
 
     def run(self):
@@ -44,6 +46,7 @@ class Live(QThread):
                 camera.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
                 camera.set(cv.CAP_PROP_FRAME_WIDTH, width * 2)
                 camera.set(cv.CAP_PROP_FRAME_HEIGHT, height)
+                camera.set(cv.CAP_PROP_FPS, 30)
             else:
                 camera.open(self.source)
             if not camera.isOpened():
@@ -61,13 +64,19 @@ class Live(QThread):
             while not self.isInterruptionRequested():
                 ok, frame = camera.read()
                 if not ok:
-                    if isinstance(self.source, int) or self.latest is None:
+                    if isinstance(self.source, int) or self.raw_pair is None:
                         raise ValueError("没有读到拼接画面。")
                     break
                 width, height = self.model["size"]
                 if frame.shape[:2] != (height, width * 2):
                     raise ValueError(f"实际输入 {frame.shape[1]}×{frame.shape[0]}，需要 {width*2}×{height} 左右拼接画面。")
-                images = core.rectify((frame[:, :width], frame[:, width:]), self.model)
+                pair = frame[:, :width].copy(), frame[:, width:].copy()
+                self.raw_pair = pair
+                if not self.depth_enabled:
+                    start, count = monotonic(), 0
+                    self.fps = 0.0
+                    continue
+                images = core.rectify(pair, self.model)
                 images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
                           for image in images]
                 self.latest = images, core.reconstruct(images, preview_model, engine, near, far)
