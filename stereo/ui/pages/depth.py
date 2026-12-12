@@ -35,7 +35,10 @@ class DepthPage:
 
         def work():
             images = core.rectify([core.read(p) for p in (files if files[0] else self.data[0])], self.model)
-            return images, core.reconstruct(images, self.model, core.matcher(search), near, far)
+            return images, core.reconstruct(
+                images, self.model, core.matcher(search), near, far,
+                reverse_engine=core.matcher(search, minimum=1-search),
+            )
 
         def done(value):
             self.output = value

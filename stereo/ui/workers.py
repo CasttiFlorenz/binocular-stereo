@@ -36,6 +36,7 @@ class Live(QThread):
         self.latest_preview = None
         self.raw_pair = None
         self.depth_enabled = depth_enabled
+        self.consistency_enabled = True
         self.fps = 0.0
         self.native = native
 
@@ -67,6 +68,8 @@ class Live(QThread):
             if preview_model is not None and preview_search >= width // 2:
                 raise ValueError("实时视差搜索范围过大，请减小搜索范围。")
             engine = core.matcher(preview_search) if preview_model is not None else None
+            reverse_engine = (core.matcher(preview_search, minimum=1-preview_search)
+                              if preview_model is not None else None)
             start, count = monotonic(), 0
             last_frame = start
             while not self.isInterruptionRequested():
@@ -91,7 +94,10 @@ class Live(QThread):
                 images = core.rectify(pair, self.model)
                 images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
                           for image in images]
-                self.latest = images, core.reconstruct(images, preview_model, engine, near, far)
+                self.latest = images, core.reconstruct(
+                    images, preview_model, engine, near, far,
+                    reverse_engine=reverse_engine if self.consistency_enabled else None,
+                )
                 self.latest_preview = pair, self.latest
                 count += 1
                 elapsed = monotonic() - start

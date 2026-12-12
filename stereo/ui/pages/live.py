@@ -1,9 +1,10 @@
 """Single-device capture and real-time depth preview."""
 
 import cv2 as cv
+import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
 )
 
@@ -41,12 +42,26 @@ class LivePage:
         for control in (self.live_button, self.take_photo, self.obs_button, folder, self.depth_enabled):
             actions.addWidget(control)
         form.addRow(actions)
+        options = QHBoxLayout()
+        self.camera_view = QComboBox()
+        self.camera_view.addItems(["左右双目", "左目原图", "右目原图"])
+        self.camera_view.currentIndexChanged.connect(self.show_camera_pair)
+        self.consistency = QCheckBox("左右一致性检查")
+        self.consistency.setChecked(True)
+        self.consistency.setToolTip("过滤左右匹配不一致的像素。关闭可提高深度刷新速度。")
+        self.consistency.toggled.connect(self.change_consistency)
+        options.addWidget(self.camera_view)
+        options.addWidget(self.consistency)
+        options.addStretch()
+        form.addRow("预览与深度质量", options)
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
         previews = QHBoxLayout()
-        self.raw_preview = self.live_view(previews, "摄像头 · 左目原图", "等待摄像头画面")
+        self.raw_preview = self.live_view(previews, "摄像头原图", "等待摄像头画面")
         self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
         form.addRow(previews)
+        self.depth_range_info = self.text_row(form)
+        self.depth_range_info.setText("深度配色：蓝紫较近，红色较远，黑色表示无有效深度。")
         self.button(form, "停止后导出最后一帧深度与点云", self.save)
         self.live_timer = QTimer(self)
         self.live_timer.setInterval(80)
@@ -138,6 +153,17 @@ class LivePage:
         elif self.live is not None:
             self.live_preview.setText("等待深度结果")
 
+    def change_consistency(self, enabled):
+        if self.live is not None:
+            self.live.consistency_enabled = enabled
+
+    def show_camera_pair(self):
+        if self.raw_sample is None:
+            return
+        selection = self.camera_view.currentIndex()
+        frame = np.hstack(self.raw_sample) if selection == 0 else self.raw_sample[selection - 1]
+        self.show_image(self.raw_preview, frame, 275, max(160, (self.width() - 145) // 2))
+
     def toggle_live(self):
         if self.live is not None:
             self.live.requestInterruption()
@@ -160,6 +186,8 @@ class LivePage:
         self.live = Live(source, self.model, search, near, far, self,
                          depth_enabled=self.depth_enabled.isChecked() and self.model is not None,
                          native=self.native_camera)
+        self.live.consistency_enabled = self.consistency.isChecked()
+        self.depth_range_info.setText(f"显示范围 {near/1000:g}–{far/1000:g} m · 蓝紫较近，红色较远 · 黑色为无有效深度")
         self.output = self.raw_sample = None
         self.raw_preview.setText("等待摄像头画面")
         self.live_preview.setText("标定后可查看实时深度" if self.model is None else
@@ -184,13 +212,11 @@ class LivePage:
     def refresh_live(self):
         enabled = self.depth_enabled.isChecked() and self.model is not None
         preview = self.live.latest_preview if enabled else None
-        if enabled and preview is None:
-            return
         pair = preview[0] if preview is not None else self.live.raw_pair
         width_limit = max(160, (self.width() - 145) // 2)
         if pair is not None and pair is not self.raw_sample:
             self.raw_sample = pair
-            self.show_image(self.raw_preview, pair[0], 275, width_limit)
+            self.show_camera_pair()
             self.take_photo.setEnabled(not self.live.isInterruptionRequested())
             if not enabled:
                 height, width = pair[0].shape[:2]
@@ -202,7 +228,10 @@ class LivePage:
                 self.show_image(self.live_preview, latest[1][-1], 275, width_limit)
                 height, width = latest[1][1].shape
                 if self.live.isRunning():
-                    self.status.setText(f"实时深度 · {width} × {height} · 输出 {self.live.fps:.1f} FPS")
+                    self.status.setText(
+                        f"实时深度 · {width} × {height} · 输出 {self.live.fps:.1f} FPS"
+                        f" · 有效深度 {latest[1][3].mean():.1%}"
+                    )
 
     def live_finished(self):
         self.refresh_live()
