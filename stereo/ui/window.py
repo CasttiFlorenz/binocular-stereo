@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
     QLabel, QLayout, QLineEdit, QListWidget, QPushButton, QScrollArea, QSpinBox,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .pages.depth import DepthPage
@@ -83,26 +83,47 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
     def page(self, title, hint):
         tab = QWidget()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        scroll.setWidget(tab)
-        self.tabs.addTab(scroll, title)
-        form = QFormLayout(tab)
-        form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        form.setContentsMargins(12, 12, 16, 16)
-        form.setVerticalSpacing(12)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.tabs.addTab(tab, title)
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 6, 8, 4)
+        layout.setSpacing(10)
         heading = QLabel(title)
         font = heading.font()
         font.setPointSize(font.pointSize() + 6)
         font.setBold(True)
         heading.setFont(font)
-        form.addRow(heading)
+        layout.addWidget(heading)
         description = QLabel(hint)
         description.setWordWrap(True)
-        form.addRow(description)
-        return form
+        layout.addWidget(description)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        layout.addWidget(splitter, 1)
+        forms = []
+        for name in ("操作与设置", None):
+            panel = QWidget()
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(panel)
+            splitter.addWidget(scroll)
+            form = QFormLayout(panel)
+            form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+            form.setContentsMargins(12, 12, 12, 12)
+            form.setVerticalSpacing(10)
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            if name:
+                legend = QLabel(name)
+                font = legend.font()
+                font.setBold(True)
+                legend.setFont(font)
+                form.addRow(legend)
+                scroll.setMinimumWidth(218)
+            forms.append(form)
+        splitter.setSizes([300, 700])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        return forms
 
     def path_row(self, form, title, default="", directory=False, video=False):
         field = QLineEdit(str(default))

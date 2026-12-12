@@ -3,16 +3,16 @@
 import cv2 as cv
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
 from ... import core
 from ..widgets import ImagePreview
 
 
 class MonocularPage:
     def build_monocular_page(self):
-        form = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
+        form, workspace = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
         settings = QGroupBox("棋盘格参数")
-        settings_row = QHBoxLayout(settings)
+        settings_row = QFormLayout(settings)
         self.cols = QSpinBox()
         self.rows = QSpinBox()
         for field, default in ((self.cols, 9), (self.rows, 6)):
@@ -25,16 +25,13 @@ class MonocularPage:
         for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长", self.square)):
             label = QLabel(text)
             label.setBuddy(field)
-            settings_row.addWidget(label)
-            settings_row.addWidget(field)
-        settings_row.addStretch()
+            settings_row.addRow(label, field)
         calibrate = QPushButton("开始单目标定")
         calibrate.clicked.connect(self.calibrate_mono)
-        settings_row.addWidget(calibrate)
+        settings_row.addRow(calibrate)
         form.addRow(settings)
-        form.addRow(QLabel("内角点是黑白格交点；边长请填写打印后单格的实测尺寸。"))
+        self.text_row(form).setText("内角点是黑白格交点。填写打印后单格的实测边长。")
 
-        panels = QHBoxLayout()
         summary = QGroupBox("标定摘要")
         summary_layout = QVBoxLayout(summary)
         self.mono_info = QLabel("完成标定后显示左右相机的参数。")
@@ -44,7 +41,7 @@ class MonocularPage:
         self.mono_table = self.result_table(("参数", "左相机", "右相机"))
         summary_layout.addWidget(self.mono_table)
         summary_layout.addStretch()
-        panels.addWidget(summary, 2)
+        form.addRow(summary)
         details = QGroupBox("逐图检查")
         details_layout = QVBoxLayout(details)
         results = QHBoxLayout()
@@ -61,8 +58,7 @@ class MonocularPage:
         details_layout.addWidget(self.result_info)
         self.mono_preview = ImagePreview("标定后可查看角点")
         details_layout.addWidget(self.mono_preview, 1)
-        panels.addWidget(details, 3)
-        form.addRow(panels)
+        workspace.addRow(details)
         self.accept_mono = QPushButton("确认使用已检出图像")
         self.accept_mono.setEnabled(False)
         self.accept_mono.clicked.connect(self.confirm_mono)
@@ -168,4 +164,4 @@ class MonocularPage:
             )
         else:
             self.result_info.setText(f"{path.name} · 未检出完整棋盘格 · 未用于拟合")
-        self.show_image(self.mono_preview, image, 300, max(280, self.width() * 53 // 100))
+        self.show_image(self.mono_preview, image, 380, max(280, self.width() * 53 // 100))

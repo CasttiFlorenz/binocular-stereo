@@ -17,14 +17,14 @@ from ..workers import Live
 
 class LivePage:
     def build_live_page(self):
-        form = self.page(
+        form, workspace = self.page(
             "拍照与实时深度",
             "直接打开同步 USB 模组。每次拍照从同一张拼接帧保存左图和右图。"
         )
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
         self.capture_dir = self.root / "captures"
-        actions = QHBoxLayout()
+        actions = QVBoxLayout()
         actions.setSpacing(8)
         self.live_button = QPushButton("打开摄像头")
         self.live_button.clicked.connect(self.toggle_live)
@@ -55,7 +55,6 @@ class LivePage:
         self.consistency.toggled.connect(self.change_consistency)
         options.addWidget(self.camera_view)
         options.addWidget(self.consistency)
-        options.addStretch()
         form.addRow("预览与深度质量", options)
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
@@ -63,8 +62,8 @@ class LivePage:
         previews.setSpacing(12)
         self.raw_preview = self.live_view(previews, "摄像头原图", "等待摄像头画面")
         self.live_preview = self.live_view(previews, "实时深度 · 左目视角", "等待深度结果")
-        form.addRow(previews)
-        self.depth_range_info = self.text_row(form)
+        workspace.addRow(previews)
+        self.depth_range_info = self.text_row(workspace)
         self.depth_range_info.setText("深度配色：蓝紫较近，红色较远，黑色表示无有效深度。")
         self.button(form, "停止后导出最后一帧深度与点云", self.save)
         self.live_timer = QTimer(self)

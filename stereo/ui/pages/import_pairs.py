@@ -10,7 +10,7 @@ from ..widgets import ImagePreview
 
 class ImportPage:
     def build_import_page(self):
-        form = self.page("导入图对", "选择两个目录。同名图像组成一对，原始图像无需手动去畸变。")
+        form, workspace = self.page("导入图对", "选择两个目录。同名图像组成一对，原始图像无需手动去畸变。")
         existing = self.root / "assets"
         if not (existing / "left").is_dir() or not (existing / "right").is_dir():
             existing = self.root.parent / "CameraCalibration"
@@ -25,7 +25,7 @@ class ImportPage:
         navigation.addWidget(self.previous_pair)
         navigation.addWidget(self.pair_position, 1)
         navigation.addWidget(self.next_pair)
-        form.addRow(navigation)
+        workspace.addRow(navigation)
         self.previous_pair.setEnabled(False)
         self.next_pair.setEnabled(False)
         self.previous_pair.clicked.connect(lambda: self.browse_pair(-1))
@@ -43,7 +43,7 @@ class ImportPage:
             preview_row.addLayout(column, 1)
             self.import_titles.append(title)
             self.import_views.append(view)
-        form.addRow(preview_row)
+        workspace.addRow(preview_row)
 
     def import_pairs(self):
         left, right = self.left.text(), self.right.text()

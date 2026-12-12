@@ -4,8 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 from ... import core
 from ..point_cloud import PointCloudView
 from ..widgets import ImagePreview
@@ -13,13 +12,13 @@ from ..widgets import ImagePreview
 
 class DepthPage:
     def build_depth_page(self):
-        form = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
+        form, workspace = self.page("深度与点云", "选同一时刻、与标定尺寸一致的测试图对。留空时使用导入图的首对。")
         self.test_left = self.path_row(form, "左测试图")
         self.test_right = self.path_row(form, "右测试图")
+        self.button(form, "选择已拍摄图对文件夹", self.choose_capture_pair)
         self.near = self.number(form, "最近深度（mm）", 400, 1, 50000)
         self.far = self.number(form, "最远深度（mm）", 3000, 1, 50000)
         self.search = self.number(form, "视差搜索范围（16 的倍数）", 512, 16, 2048, 16)
-        actions = QHBoxLayout()
         for title, action in (
             ("重建测试图对", self.calculate),
             ("查看当前深度的点云", self.show_cloud),
@@ -27,22 +26,31 @@ class DepthPage:
         ):
             button = QPushButton(title)
             button.clicked.connect(action)
-            actions.addWidget(button)
-        actions.addStretch()
-        form.addRow(actions)
+            form.addRow(button)
         controls = QHBoxLayout()
         controls.addWidget(QLabel("左键拖拽旋转 · 右键拖拽平移 · 滚轮缩放"), 1)
         reset = QPushButton("重置视角")
         controls.addWidget(reset)
-        form.addRow(controls)
-        views = QHBoxLayout()
+        workspace.addRow(controls)
         self.depth_preview = ImagePreview("深度图")
-        self.depth_preview.setFixedWidth(220)
         self.cloud_preview = PointCloudView()
+        self.cloud_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         reset.clicked.connect(self.cloud_preview.reset_view)
-        views.addWidget(self.depth_preview)
-        views.addWidget(self.cloud_preview, 1)
-        form.addRow(views)
+        form.addRow(self.depth_preview)
+        workspace.addRow(self.cloud_preview)
+
+    def choose_capture_pair(self):
+        selected = QFileDialog.getExistingDirectory(self, "选择含左右照片的文件夹", str(self.capture_dir))
+        if not selected:
+            return
+        folder = Path(selected)
+        pair = folder / "left.png", folder / "right.png"
+        if not all(path.is_file() for path in pair):
+            self.status.setText("请选包含 left.png 和 right.png 的拍摄编号文件夹。")
+            return
+        self.test_left.setText(str(pair[0]))
+        self.test_right.setText(str(pair[1]))
+        self.status.setText(f"已选择 {folder.name} 的左右照片，可以重建点云。")
 
     def calculate(self):
         if self.model is None:

@@ -8,7 +8,7 @@ from ... import core
 
 class StereoPage:
     def build_stereo_page(self):
-        form = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
+        form, workspace = self.page("双目标定", "固定已求出的内参，用左右均检出棋盘格的图对求相对位姿。")
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
         self.stereo_table = self.result_table(("指标", "结果"))
         form.addRow(self.stereo_table)
@@ -25,9 +25,9 @@ class StereoPage:
         self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
         self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
         self.rect_mode.currentIndexChanged.connect(self.show_rect_pair)
-        form.addRow("查看图对", rect_controls)
-        self.rect_caption = self.text_row(form)
-        self.rect_preview = self.preview_row(form)
+        workspace.addRow(rect_controls)
+        self.rect_caption = self.text_row(workspace)
+        self.rect_preview = self.preview_row(workspace)
 
     def calibrate_stereo(self):
         if self.mono is None:
