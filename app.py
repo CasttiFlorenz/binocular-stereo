@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QGroupBox, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
 from stereo import core
@@ -140,16 +141,41 @@ class App(QWidget):
             self.import_views.append(view)
         form.addRow(preview_row)
 
-        form = self.page("单目标定", "输入完整棋盘格的内角点数和实测单格边长。")
-        self.cols = self.number(form, "内角点长边", 9, 3, 30)
-        self.rows = self.number(form, "内角点短边", 6, 3, 30)
+        form = self.page("单目标定", "使用导入图对分别估计左右相机的内参与畸变。")
+        settings = QGroupBox("棋盘格参数")
+        settings_row = QHBoxLayout(settings)
+        self.cols = QSpinBox()
+        self.rows = QSpinBox()
+        for field, default in ((self.cols, 9), (self.rows, 6)):
+            field.setRange(3, 30)
+            field.setValue(default)
         self.square = QDoubleSpinBox()
         self.square.setRange(0.1, 1000)
         self.square.setValue(22.2)
         self.square.setSuffix(" mm")
-        form.addRow("单格边长", self.square)
-        self.button(form, "分别标定左右相机", self.calibrate_mono)
-        self.mono_info = self.text_row(form)
+        for text, field in (("横向内角点", self.cols), ("纵向内角点", self.rows), ("单格边长", self.square)):
+            label = QLabel(text)
+            label.setBuddy(field)
+            settings_row.addWidget(label)
+            settings_row.addWidget(field)
+        settings_row.addStretch()
+        calibrate = QPushButton("开始单目标定")
+        calibrate.clicked.connect(self.calibrate_mono)
+        settings_row.addWidget(calibrate)
+        form.addRow(settings)
+        form.addRow(QLabel("内角点是黑白格交点；边长请填写打印后单格的实测尺寸。"))
+
+        panels = QHBoxLayout()
+        summary = QGroupBox("标定摘要")
+        summary_layout = QVBoxLayout(summary)
+        self.mono_info = QLabel("完成标定后显示左右相机的参数。")
+        self.mono_info.setWordWrap(True)
+        self.mono_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        summary_layout.addWidget(self.mono_info)
+        summary_layout.addStretch()
+        panels.addWidget(summary, 2)
+        details = QGroupBox("逐图检查")
+        details_layout = QVBoxLayout(details)
         results = QHBoxLayout()
         self.result_eye = QComboBox()
         self.result_eye.addItems(["Left · 左相机", "Right · 右相机"])
@@ -158,13 +184,19 @@ class App(QWidget):
         self.result_photo.setEnabled(False)
         results.addWidget(self.result_eye)
         results.addWidget(self.result_photo, 1)
-        form.addRow("查看标定结果", results)
-        self.result_info = self.text_row(form)
-        self.mono_preview = self.preview_row(form)
+        details_layout.addLayout(results)
+        self.result_info = QLabel("标定后选择相机与照片，查看角点和单图误差。")
+        self.result_info.setWordWrap(True)
+        details_layout.addWidget(self.result_info)
+        self.mono_preview = QLabel()
+        self.mono_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        details_layout.addWidget(self.mono_preview, 1)
+        panels.addWidget(details, 3)
+        form.addRow(panels)
         self.accept_mono = QPushButton("确认使用已检出图像")
         self.accept_mono.setEnabled(False)
         self.accept_mono.clicked.connect(self.confirm_mono)
-        form.addRow(self.accept_mono)
+        summary_layout.addWidget(self.accept_mono)
         self.result_eye.currentIndexChanged.connect(self.load_mono_results)
         self.result_photo.currentIndexChanged.connect(self.show_mono_result)
 
@@ -337,10 +369,13 @@ class App(QWidget):
             self.model = self.output = None
             for label in (self.stereo_info, self.rect_preview, self.depth_preview):
                 label.clear()
-            self.mono_info.setText("\n".join(
-                f"{side}：检出 {len(points)}/{len(self.data)} 张，RMS {rms:.3f} px，"
-                f"焦距 ({k[0,0]:.1f}, {k[1,1]:.1f}) px，主点 ({k[0,2]:.1f}, {k[1,2]:.1f}) px，"
-                f"畸变 {np.round(d.ravel(), 5)}"
+            self.mono_info.setText("\n\n".join(
+                f"{side}相机 · 使用 {len(points)}/{len(self.data)} 张\n"
+                f"重投影 RMS：{rms:.3f} px\n"
+                f"焦距 fx, fy：{k[0,0]:.1f}, {k[1,1]:.1f} px\n"
+                f"主点 cx, cy：{k[0,2]:.1f}, {k[1,2]:.1f} px\n"
+                f"径向 k1, k2, k3：{', '.join(f'{d.ravel()[i]:.5f}' for i in (0, 1, 4))}\n"
+                f"切向 p1, p2：{', '.join(f'{d.ravel()[i]:.5f}' for i in (2, 3))}"
                 for side, (rms, k, d, points, _) in zip(("左", "右"), value[2])
             ))
             missing = [
@@ -409,11 +444,11 @@ class App(QWidget):
                 cv.drawMarker(image, (int(x), int(y)), (255, 255, 255), markerSize=10)
             self.result_info.setText(
                 f"{path.name} · {len(measured)} 个角点 · 单图 RMS {rms:.3f} px"
-                " · 彩色为检出角点，白色十字为重投影位置"
+                "\n彩色点为检测位置，白色十字为模型预测位置。"
             )
         else:
             self.result_info.setText(f"{path.name} · 未检出完整棋盘格 · 未用于拟合")
-        self.show_image(self.mono_preview, image, 265)
+        self.show_image(self.mono_preview, image, 300, max(280, self.width() * 53 // 100))
 
     def calibrate_stereo(self):
         if self.mono is None:
