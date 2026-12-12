@@ -15,6 +15,7 @@ from .pages.import_pairs import ImportPage
 from .pages.live import LivePage
 from .pages.monocular import MonocularPage
 from .pages.stereo import StereoPage
+from .theme import LensMark, STYLE
 from .workers import Task
 from .widgets import ImagePreview, MetricTable, StepNavigation, WorkspacePages
 
@@ -22,6 +23,8 @@ from .widgets import ImagePreview, MetricTable, StepNavigation, WorkspacePages
 class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
     def __init__(self):
         super().__init__()
+        self.setObjectName("shell")
+        self.setStyleSheet(STYLE)
         self.setWindowTitle("双目视觉标定与重建")
         self.resize(1180, 780)
         self.setMinimumSize(760, 520)
@@ -30,23 +33,32 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.pending_mono = None
         self.capture_completed = False
         self.last_capture = None
-        self.depth_settings = (512, 400, 3000)
+        self.depth_settings = (656, 300, 3000)
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(0, 0, 0, 10)
+        layout.setSpacing(0)
+        bar = QWidget()
+        bar.setObjectName("bar")
+        header = QHBoxLayout(bar)
+        header.setContentsMargins(8, 0, 8, 0)
+        header.addWidget(LensMark())
         self.navigation = StepNavigation()
         self.navigation.setAccessibleName("实验步骤")
         self.navigation.setFlow(QListView.Flow.LeftToRight)
         self.navigation.setWrapping(False)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.navigation.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.navigation.setFixedHeight(38)
-        layout.addWidget(self.navigation)
+        self.navigation.setFixedHeight(52)
+        header.addWidget(self.navigation, 1)
+        layout.addWidget(bar)
         self.tabs = WorkspacePages(self.navigation)
         layout.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
-        self.status = QLabel("按顺序完成导入、标定和重建。")
+        footer.setContentsMargins(16, 0, 12, 0)
+        self.status = QLabel("等待导入图对")
+        self.status.setObjectName("status")
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
         self.previous_step = QPushButton("上一步")
@@ -88,18 +100,20 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.previous_step.setEnabled(ready and index > 0 and self.tabs.isTabEnabled(index - 1))
         self.next_step.setEnabled(ready and self.tabs.isTabEnabled(index + 1))
 
-    def page(self, title):
+    def page(self, title, sidebar_tail=None):
         tab = QWidget()
         self.tabs.addTab(tab, title)
         layout = QVBoxLayout(tab)
-        layout.setContentsMargins(12, 6, 8, 4)
+        layout.setContentsMargins(12, 12, 12, 10)
         layout.setSpacing(8)
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(10)
         splitter.setChildrenCollapsible(False)
         layout.addWidget(splitter, 1)
         forms = []
         for name in ("操作与设置", None):
             panel = QWidget()
+            panel.setObjectName("panel" if name else "stage")
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(panel)
@@ -111,7 +125,15 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
                 stage.setSpacing(10)
                 forms.append(stage)
                 continue
-            form = QFormLayout(panel)
+            if sidebar_tail is None:
+                form = QFormLayout(panel)
+            else:
+                column = QVBoxLayout(panel)
+                column.setContentsMargins(0, 0, 0, 12)
+                column.setSpacing(0)
+                form = QFormLayout()
+                column.addLayout(form)
+                column.addWidget(sidebar_tail, 1)
             form.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
             form.setContentsMargins(12, 12, 12, 12)
             form.setVerticalSpacing(8 if name else 10)
@@ -129,6 +151,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
     def path_row(self, form, title, default="", directory=False, video=False):
         field = QLineEdit(str(default))
         field.setMinimumWidth(0)
+        field.setToolTip(field.text())
+        field.textChanged.connect(field.setToolTip)
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(field, 1)
@@ -149,7 +173,9 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
     def button(self, form, title, callback):
         button = QPushButton(title)
-        button.setMinimumHeight(32)
+        if callback not in (self.choose_cloud_pair, self.load_saved_pair):
+            button.setObjectName("primary")
+        button.setMinimumHeight(30)
         button.clicked.connect(callback)
         form.addRow(button)
         return button

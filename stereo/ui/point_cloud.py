@@ -25,7 +25,7 @@ class PointCloudView(QWidget):
         if len(self.points):
             bounds = np.percentile(self.points, [2, 98], axis=0)
             self.points = self.points - bounds.mean(axis=0)
-            self.radius = max(float(np.linalg.norm(bounds[1] - bounds[0])) / 2, 1.0)
+            self.radius = max(float(np.max(bounds[1, :2] - bounds[0, :2])) / 2, 1.0)
         self.reset_view()
 
     def reset_view(self):

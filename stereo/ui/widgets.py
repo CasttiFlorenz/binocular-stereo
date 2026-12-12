@@ -1,8 +1,51 @@
 """Native Qt navigation and scalable image previews."""
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPainter
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QHBoxLayout, QToolButton
 from PySide6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QSizePolicy, QStackedWidget, QTableWidget
+
+
+class Chevron(QToolButton):
+    def __init__(self, step):
+        super().__init__()
+        self.step = step
+        self.setFixedSize(28, 56)
+        self.setToolTip("上一对" if step < 0 else "下一对")
+        self.setAccessibleName(self.toolTip())
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            color = "#43454b" if self.underMouse() or self.hasFocus() else "#898b91"
+            if not self.isEnabled():
+                color = "#d3d4d7"
+            p.setPen(QPen(QColor(color), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            x = 14 + 4*self.step
+            for y in (20, 36):
+                p.drawLine(28-x, y, x, 28)
+
+
+def pager(content, picker):
+    layout = QHBoxLayout()
+    layout.setSpacing(2)
+    prev, nxt = Chevron(-1), Chevron(1)
+    layout.addWidget(prev)
+    if isinstance(content, QHBoxLayout):
+        layout.addLayout(content, 1)
+    else:
+        layout.addWidget(content, 1)
+    layout.addWidget(nxt)
+    for button in (prev, nxt):
+        button.clicked.connect(lambda checked=False, step=button.step:
+                               picker.setCurrentIndex(picker.currentIndex()+step))
+    def sync():
+        prev.setEnabled(picker.currentIndex() > 0)
+        nxt.setEnabled(0 <= picker.currentIndex() < picker.count()-1)
+    picker.currentIndexChanged.connect(sync)
+    sync()
+    return layout, prev, nxt
 
 
 class StepNavigation(QListWidget):
@@ -11,7 +54,7 @@ class StepNavigation(QListWidget):
         if self.count():
             width = self.viewport().width() // self.count()
             for index in range(self.count()):
-                self.item(index).setSizeHint(QSize(width, 34))
+                self.item(index).setSizeHint(QSize(width, 52))
 
 
 class MetricTable(QTableWidget):
@@ -37,9 +80,10 @@ class WorkspacePages(QStackedWidget):
         self.currentChanged.connect(self.navigation.setCurrentRow)
 
     def addTab(self, widget, title):
-        item = QListWidgetItem(title)
+        item = QListWidgetItem(f"{self.count()+1:02}   {title}")
+        item.setData(Qt.ItemDataRole.UserRole, title)
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        item.setSizeHint(QSize(112, 34))
+        item.setSizeHint(QSize(112, 52))
         self.navigation.addItem(item)
         index = self.addWidget(widget)
         if index == 0:
@@ -64,7 +108,7 @@ class WorkspacePages(QStackedWidget):
         item.setFlags(flags | Qt.ItemFlag.ItemIsEnabled if enabled else flags & ~Qt.ItemFlag.ItemIsEnabled)
 
     def tabText(self, index):
-        return self.navigation.item(index).text()
+        return self.navigation.item(index).data(Qt.ItemDataRole.UserRole)
 
 
 class ImagePreview(QLabel):
@@ -85,6 +129,8 @@ class ImagePreview(QLabel):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.fillRect(self.rect(), QColor("#e9eaed"))
         pixmap = self.pixmap()
         if pixmap is None or pixmap.isNull():
             super().paintEvent(event)
@@ -101,7 +147,6 @@ class ImagePreview(QLabel):
         y = area.center().y() - frame.height() // 2
         painter.drawPixmap(x, y, frame)
         if self.annotation:
-            from PySide6.QtGui import QColor
             width = painter.fontMetrics().horizontalAdvance(self.annotation) + 16
             height = painter.fontMetrics().height() + 8
             left = x + max(0, frame.width() - width - 8)

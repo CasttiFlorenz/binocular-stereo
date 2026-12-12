@@ -2,7 +2,8 @@
 
 import cv2 as cv
 import numpy as np
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QPushButton
+from PySide6.QtWidgets import QComboBox
+from ..widgets import ImagePreview, pager
 from ... import core
 
 
@@ -12,20 +13,14 @@ class StereoPage:
         self.button(form, "联合标定并预览校正", self.calibrate_stereo)
         self.stereo_table = self.result_table(("指标", "结果"))
         form.addRow(self.stereo_table)
-        rect_controls = QHBoxLayout()
-        rect_controls.setSpacing(8)
-        self.previous_rect = QPushButton("← 上一对")
-        self.next_rect = QPushButton("下一对 →")
         self.rect_pair = QComboBox()
-        for widget in (self.previous_rect, self.rect_pair, self.next_rect):
-            rect_controls.addWidget(widget)
-            widget.setEnabled(False)
-        rect_controls.setStretch(1, 1)
-        self.previous_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()-1))
-        self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
+        self.rect_pair.setEnabled(False)
         self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
-        workspace.addLayout(rect_controls)
-        self.rect_preview = self.preview_row(workspace)
+        workspace.addWidget(self.rect_pair)
+        self.rect_preview = ImagePreview()
+        self.rect_preview.expand_viewport()
+        row, self.previous_rect, self.next_rect = pager(self.rect_preview, self.rect_pair)
+        workspace.addLayout(row, 1)
 
     def calibrate_stereo(self):
         if self.mono is None:
@@ -35,9 +30,9 @@ class StereoPage:
 
         def done(model):
             self.model = model
+            self.update_live_stats()
             self.output = None
-            self.capture_completed = False
-            self.last_capture = None
+            self.valid_pair = None
             self.capture_completed = False
             self.last_capture = None
             self.clear_cloud_result()

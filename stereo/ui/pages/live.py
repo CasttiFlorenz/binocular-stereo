@@ -1,5 +1,6 @@
 """Native stereo capture and dual depth previews."""
 
+import numpy as np
 import cv2 as cv
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QCheckBox, QGridLayout, QGroupBox, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -15,6 +16,8 @@ class LivePage:
         form, workspace = self.page("拍照与实时深度")
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
+        self.session_capture = False
+        self.valid_pair = None
         self.capture_dir = self.root / "captures"
         self.live_button = self.button(form, "打开摄像头", self.toggle_live)
         self.take_photo = self.button(form, "保存左右图", self.capture_pair)
@@ -25,6 +28,10 @@ class LivePage:
             form.addRow(choice)
             choice.toggled.connect(self.update_depth_views)
 
+        self.live_stats = self.result_table(("采集指标", "数值"))
+        form.addRow(self.live_stats)
+        self.update_live_stats()
+        self.saved_input = self.button(form, "载入已拍摄图对", self.load_saved_pair)
         viewport = QWidget()
         grid = QGridLayout(viewport)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -52,6 +59,29 @@ class LivePage:
         self.live_timer.setInterval(80)
         self.live_timer.timeout.connect(self.refresh_live)
         self.raw_sample = None
+
+    def load_saved_pair(self):
+        if self.choose_cloud_pair():
+            self.capture_completed = True
+            self.sync_workflow()
+            self.tabs.setCurrentIndex(self.capture_tab + 1)
+            self.calculate()
+
+    def update_live_stats(self, result=None):
+        if result is not None:
+            fps = self.live.fps
+            self.live_stats.item(3, 1).setText(f"{fps:.1f} FPS" if fps else "—")
+            self.live_stats.item(4, 1).setText(f"{result[3].mean():.1%}")
+            return
+        model = self.model
+        _, near, far = self.depth_settings
+        self.fill_results(self.live_stats, [
+            ("单目分辨率", "%d × %d" % model["size"] if model else "—"),
+            ("基线", f"{np.linalg.norm(model['t']):.1f} mm" if model else "—"),
+            ("深度范围", f"{near/1000:g} – {far/1000:g} m"),
+            ("深度帧率", "—"),
+            ("有效像素", "—"),
+        ])
 
     def live_view(self, title, placeholder):
         group = QGroupBox(title)
@@ -81,7 +111,11 @@ class LivePage:
             self.capture_notice.setToolTip(str(error))
             self.status.setText(f"保存失败：{error}")
             return
+        self.clear_cloud_result()
+        self.session_capture = True
         self.last_capture = folder
+        self.cloud_input_label.setText(folder.name)
+        self.cloud_input_label.setToolTip(str(folder))
         self.capture_notice.setText(f"已保存到 captures/{folder.name}")
         self.capture_notice.setToolTip(str(folder))
         self.capture_completed = True
@@ -106,7 +140,14 @@ class LivePage:
         search, near, far = self.depth_settings
         self.live = Live("", self.model, search, near, far, self, native=self.native_camera)
         self.update_depth_views()
-        self.output = self.raw_sample = None
+        self.saved_input.setEnabled(False)
+        self.output = None
+        self.capture_completed = self.last_capture is not None or self.cloud_input_dir is not None
+        self.raw_sample = None
+        self.session_capture = False
+        self.valid_pair = None
+        self.capture_notice.clear()
+        self.update_live_stats()
         for view in self.raw_views:
             view.setText("等待摄像头画面")
         for view in self.depth_views:
@@ -126,9 +167,11 @@ class LivePage:
             self.live.requestInterruption()
 
     def refresh_live(self):
+        if self.live is None:
+            return
         enabled = any(choice.isChecked() for choice in self.depth_choices)
         preview = self.live.latest_preview if enabled else None
-        pair = preview[0] if preview is not None else self.live.raw_pair
+        pair = self.live.raw_pair
         if pair is not None and pair is not self.raw_sample:
             self.raw_sample = pair
             for view, frame in zip(self.raw_views, pair):
@@ -136,10 +179,13 @@ class LivePage:
             self.take_photo.setEnabled(not self.live.isInterruptionRequested())
         if preview is None:
             return
-        _, latest, right = preview
+        source_pair, latest, right = preview
         if latest is self.output:
             return
-        self.output = latest
+        if latest[1][3].any():
+            self.valid_pair = source_pair
+            self.output = latest
+        self.update_live_stats(latest[1])
         for view, choice, frame in zip(self.depth_views, self.depth_choices, (latest[1][-1], right)):
             if choice.isChecked():
                 if frame is None:
@@ -152,10 +198,16 @@ class LivePage:
     def live_finished(self):
         self.refresh_live()
         self.live_timer.stop()
+        self.saved_input.setEnabled(True)
         latest = self.live.latest
-        if latest is not None:
+        if latest is not None and latest[1][3].any():
+            self.valid_pair = self.live.latest_preview[0]
             self.output = latest
-            self.capture_completed = self.capture_completed or bool(latest[1][3].any())
+        if self.output is not None and not self.session_capture:
+            self.last_capture = None
+            self.clear_cloud_result()
+            self.cloud_input_label.setText("最近有效深度帧")
+            self.capture_completed = True
         self.live.deleteLater()
         self.live = None
         self.native_camera.stop()

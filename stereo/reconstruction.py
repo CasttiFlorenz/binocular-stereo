@@ -10,16 +10,26 @@ def matcher(search, *, minimum=0):
         speckleWindowSize=100, speckleRange=2, mode=cv.STEREO_SGBM_MODE_SGBM_3WAY)
 
 
+def match_edges(engine, first, second):
+    # SGBM skips a full search-width band even for small disparities.
+    # Extend only that border, then validate correspondences in real pixels.
+    count = engine.getNumDisparities()
+    left = count if engine.getMinDisparity() >= 0 else 0
+    padded = [cv.copyMakeBorder(im, 0, 0, left, count-left, cv.BORDER_REPLICATE)
+              for im in (first, second)]
+    return engine.compute(*padded)[:, left:left+first.shape[1]].astype(np.float32) / 16
+
+
 def reconstruct(rectified, model, engine, minimum, maximum, *, reverse_engine=None, right_preview=False):
     left, right = rectified
     gray = [cv.cvtColor(im, cv.COLOR_BGR2GRAY) for im in rectified]
-    disparity = engine.compute(*gray).astype(np.float32) / 16
+    disparity = match_edges(engine, *gray)
     xyz = cv.reprojectImageTo3D(disparity, model["q"])
     z = xyz[..., 2]
-    valid = (disparity > 0) & np.isfinite(xyz).all(axis=2) & (z >= minimum) & (z <= maximum)
+    valid = (disparity <= np.arange(left.shape[1])) & (disparity > 0) & np.isfinite(xyz).all(axis=2) & (z >= minimum) & (z <= maximum)
     right_color = None
     if reverse_engine is not None:
-        reverse = reverse_engine.compute(gray[1], gray[0]).astype(np.float32) / 16
+        reverse = match_edges(reverse_engine, gray[1], gray[0])
         rows, cols = np.nonzero(valid)
         corresponding = np.rint(cols - disparity[rows, cols]).astype(np.int32)
         in_bounds = (corresponding >= 0) & (corresponding < reverse.shape[1])
@@ -52,7 +62,9 @@ def reconstruct(rectified, model, engine, minimum, maximum, *, reverse_engine=No
 
 
 def color_depth(z, valid, minimum, maximum):
-    scale = np.where(valid, np.clip((z-minimum)*255/(maximum-minimum), 0, 255), 0)
+    # Inverse range gives nearby objects more contrast, with identical limits for both eyes.
+    inv = np.divide(1.0, z, out=np.zeros_like(z, dtype=np.float32), where=valid)
+    scale = np.clip((inv - 1/maximum) * 255 / (1/minimum - 1/maximum), 0, 255)
     preview = cv.applyColorMap(scale.astype(np.uint8), cv.COLORMAP_TURBO)
     preview[~valid] = 0
     return preview

@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout
 from ... import core
-from ..widgets import ImagePreview
+from ..widgets import ImagePreview, pager
 
 
 class MonocularPage:
@@ -26,6 +26,7 @@ class MonocularPage:
             label.setBuddy(field)
             settings_row.addRow(label, field)
         calibrate = QPushButton("开始单目标定")
+        calibrate.setObjectName("primary")
         calibrate.clicked.connect(self.calibrate_mono)
         settings_row.addRow(calibrate)
         form.addRow(settings)
@@ -36,6 +37,7 @@ class MonocularPage:
         summary = QGroupBox("标定结果")
         summary_layout = QVBoxLayout(summary)
         self.mono_info = QLabel()
+        self.mono_info.hide()
         self.mono_info.setWordWrap(True)
         self.mono_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         summary_layout.addWidget(self.mono_info)
@@ -57,7 +59,8 @@ class MonocularPage:
         details_layout.addLayout(results)
         self.mono_preview = ImagePreview("标定后可查看角点")
         self.mono_preview.expand_viewport(240)
-        details_layout.addWidget(self.mono_preview, 1)
+        row, self.previous_mono, self.next_mono = pager(self.mono_preview, self.result_photo)
+        details_layout.addLayout(row, 1)
         workspace.addWidget(details, 1)
         self.accept_mono = QPushButton("确认使用已检出图像")
         self.accept_mono.setEnabled(False)
@@ -93,6 +96,7 @@ class MonocularPage:
             self.reset_rect_browser()
             self.rect_preview.clear()
             self.mono_info.clear()
+            self.mono_info.hide()
             columns = []
             for rms, k, d, points, _ in value[2]:
                 focal_and_center = (k[0, 0], k[1, 1], k[0, 2], k[1, 2])
@@ -112,6 +116,7 @@ class MonocularPage:
                 self.result_eye.setCurrentIndex(side)
                 self.result_photo.setCurrentIndex(index)
                 summary = "、".join(f"{('Left', 'Right')[side]} {name}" for side, _, name in missing)
+                self.mono_info.show()
                 self.mono_info.setText(f"待检查：{summary}")
                 self.status.setText("有照片未检出。请查看标记的原图，再确认是否使用其余照片。")
                 self.accept_mono.setEnabled(True)
@@ -135,6 +140,7 @@ class MonocularPage:
         ready = result is not None
         self.result_eye.setEnabled(ready)
         self.result_photo.setEnabled(ready)
+        index = max(0, self.result_photo.currentIndex())
         self.result_photo.blockSignals(True)
         self.result_photo.clear()
         if ready:
@@ -144,10 +150,14 @@ class MonocularPage:
                 path = pair[eye]
                 status = "已标定" if path.stem in corners else "未检出"
                 self.result_photo.addItem(f"{path.name}（{status}）", path)
+            self.result_photo.setCurrentIndex(min(index, self.result_photo.count()-1))
         self.result_photo.blockSignals(False)
         self.show_mono_result()
 
     def show_mono_result(self):
+        index = self.result_photo.currentIndex()
+        self.previous_mono.setEnabled(index > 0)
+        self.next_mono.setEnabled(0 <= index < self.result_photo.count()-1)
         path = self.result_photo.currentData()
         result = self.pending_mono or self.mono
         if result is None or path is None:

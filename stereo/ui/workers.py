@@ -60,12 +60,16 @@ class Live(QThread):
             if camera is not None and not camera.isOpened():
                 raise ValueError("无法打开输入。请检查设备编号、录像路径，并关闭占用相机的软件。")
             search, near, far = self.settings
-            # Half-size matching. Q expects full-size pixel centers and disparities.
-            transform = np.diag([2.0, 2.0, 2.0, 1.0])
-            transform[:2, 3] = 0.5
+            # Sample rectification maps at pixel centers on the preview grid.
+            scale = 3 if width % 3 == height % 3 == 0 else 2
+            transform = np.diag([scale, scale, scale, 1.0])
+            transform[:2, 3] = (scale-1)/2
             preview_model = None if self.model is None else dict(self.model, q=self.model["q"] @ transform)
-            preview_search = (search + 31) // 32 * 16
-            if preview_model is not None and preview_search >= width // 2:
+            preview_search = ((search-1) // (scale*16) + 1) * 16
+            if preview_model is not None and scale == 3:
+                preview_model['maps'] = [tuple(m[1::3, 1::3].copy() for m in maps)
+                                         for maps in self.model['maps']]
+            if preview_model is not None and preview_search >= width // scale:
                 raise ValueError("实时视差搜索范围过大，请减小搜索范围。")
             engine = core.matcher(preview_search) if preview_model is not None else None
             reverse_engine = (core.matcher(preview_search, minimum=1-preview_search)
@@ -91,9 +95,10 @@ class Live(QThread):
                     start, count = monotonic(), 0
                     self.fps = 0.0
                     continue
-                images = core.rectify(pair, self.model)
-                images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
-                          for image in images]
+                images = core.rectify(pair, preview_model)
+                if scale == 2:
+                    images = [cv.resize(image, (width//2, height//2), interpolation=cv.INTER_AREA)
+                              for image in images]
                 show_right = self.right_depth_enabled
                 computed = core.reconstruct(
                     images, preview_model, engine, near, far,
