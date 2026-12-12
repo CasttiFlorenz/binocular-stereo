@@ -7,7 +7,7 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
     QLabel, QLayout, QLineEdit, QListView, QPushButton, QScrollArea, QSpinBox,
-    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .pages.depth import DepthPage
@@ -117,7 +117,8 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
                 font.setBold(True)
                 legend.setFont(font)
                 form.addRow(legend)
-                scroll.setMinimumWidth(285)
+                scroll.setMinimumWidth(348)
+                scroll.setMaximumWidth(430)
             forms.append(form)
         splitter.setSizes([330, 760])
         splitter.setStretchFactor(0, 0)
@@ -126,9 +127,12 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
     def path_row(self, form, title, default="", directory=False, video=False):
         field = QLineEdit(str(default))
+        field.setMinimumWidth(0)
         row = QHBoxLayout()
-        row.addWidget(field)
+        row.setSpacing(8)
+        row.addWidget(field, 1)
         button = QPushButton("浏览…")
+        button.setMinimumWidth(64)
         row.addWidget(button)
         form.addRow(title, row)
 
@@ -144,7 +148,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
     def button(self, form, title, callback):
         button = QPushButton(title)
-        button.setMinimumHeight(36)
+        button.setMinimumHeight(32)
         button.clicked.connect(callback)
         form.addRow(button)
 
@@ -159,6 +163,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
     def text_row(self, form):
         label = QLabel()
         label.setWordWrap(True)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         form.addWidget(label)
         return label
@@ -167,12 +172,13 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         table = QTableWidget(0, len(headers))
         table.setHorizontalHeaderLabels(headers)
         header = table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table.verticalHeader().hide()
         table.verticalHeader().setDefaultSectionSize(27)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.hide()
         return table
 
@@ -182,10 +188,11 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             for column, value in enumerate(row):
                 item = QTableWidgetItem(value)
                 if column:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setToolTip(value)
                 table.setItem(row_index, column, item)
         table.setFixedHeight(table.horizontalHeader().sizeHint().height()
-                             + table.verticalHeader().length() + 2 * table.frameWidth() + 2)
+                             + table.verticalHeader().length() + 2 * table.frameWidth() + 6)
         table.show()
 
     def preview_row(self, form):

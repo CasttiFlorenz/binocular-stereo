@@ -4,7 +4,7 @@ import cv2 as cv
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -24,14 +24,16 @@ class LivePage:
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
         self.capture_dir = self.root / "captures"
-        actions = QVBoxLayout()
+        actions = QGridLayout()
         actions.setSpacing(8)
+        actions.setColumnStretch(0, 1)
+        actions.setColumnStretch(1, 1)
         self.live_button = QPushButton("打开摄像头")
         self.live_button.clicked.connect(self.toggle_live)
-        self.take_photo = QPushButton("拍照并保存左右图")
+        self.take_photo = QPushButton("保存左右图")
         self.take_photo.setEnabled(False)
         self.take_photo.clicked.connect(self.capture_pair)
-        folder = QPushButton("选择照片保存目录")
+        folder = QPushButton("保存目录…")
         folder.clicked.connect(self.choose_capture_dir)
         self.obs_button = QPushButton("从 OBS 拍照")
         self.obs_button.clicked.connect(self.capture_from_obs)
@@ -40,22 +42,23 @@ class LivePage:
         self.depth_enabled = QCheckBox("实时计算深度")
         self.depth_enabled.setChecked(True)
         self.depth_enabled.toggled.connect(self.change_depth_mode)
-        for control in (self.live_button, self.take_photo, self.obs_button, folder, self.depth_enabled):
-            actions.addWidget(control)
+        for index, control in enumerate((self.live_button, self.take_photo, self.obs_button, folder)):
+            control.setMinimumHeight(32)
+            control.setMinimumWidth(96)
+            control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            actions.addWidget(control, index // 2, index % 2)
         form.addRow(actions)
         self.live_path = self.path_row(form, "测试录像（可选）", video=True)
-        options = QHBoxLayout()
-        options.setSpacing(12)
         self.camera_view = QComboBox()
-        self.camera_view.addItems(["左右双目", "左目原图", "右目原图"])
+        self.camera_view.addItems(["双目（上左、下右）", "左目原图", "右目原图"])
         self.camera_view.currentIndexChanged.connect(self.show_camera_pair)
         self.consistency = QCheckBox("左右一致性检查")
         self.consistency.setChecked(True)
         self.consistency.setToolTip("过滤左右匹配不一致的像素。关闭可提高深度刷新速度。")
         self.consistency.toggled.connect(self.change_consistency)
-        options.addWidget(self.camera_view)
-        options.addWidget(self.consistency)
-        form.addRow("预览与深度质量", options)
+        form.addRow(self.camera_view)
+        form.addRow(self.depth_enabled)
+        form.addRow(self.consistency)
         self.capture_info = self.text_row(form)
         self.capture_info.setText(f"照片目录：{self.capture_dir}")
         viewport = QWidget()
@@ -166,7 +169,7 @@ class LivePage:
         if self.raw_sample is None:
             return
         selection = self.camera_view.currentIndex()
-        frame = np.hstack(self.raw_sample) if selection == 0 else self.raw_sample[selection - 1]
+        frame = np.vstack(self.raw_sample) if selection == 0 else self.raw_sample[selection - 1]
         self.show_image(self.raw_preview, frame, 275, max(160, (self.width() - 145) // 2))
 
     def toggle_live(self):

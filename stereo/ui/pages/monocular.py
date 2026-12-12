@@ -94,8 +94,8 @@ class MonocularPage:
             for label in (self.rect_preview, self.depth_preview):
                 label.clear()
             self.mono_info.clear()
-            labels = ("使用图像", "重投影 RMS（px）", "焦距 fx（px）", "焦距 fy（px）",
-                      "主点 cx（px）", "主点 cy（px）", "径向 k1", "径向 k2",
+            labels = ("使用图像", "RMS (px)", "fx (px)", "fy (px)",
+                      "cx (px)", "cy (px)", "径向 k1", "径向 k2",
                       "径向 k3", "切向 p1", "切向 p2")
             columns = []
             for rms, k, d, points, _ in value[2]:

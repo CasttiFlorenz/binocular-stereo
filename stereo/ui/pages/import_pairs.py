@@ -18,8 +18,11 @@ class ImportPage:
         self.right = self.path_row(form, "右图目录", existing / "right", directory=True)
         self.button(form, "检查并导入图对", self.import_pairs)
         navigation = QHBoxLayout()
+        navigation.setSpacing(8)
         self.previous_pair = QPushButton("← 上一对")
         self.next_pair = QPushButton("下一对 →")
+        for button in (self.previous_pair, self.next_pair):
+            button.setMinimumWidth(86)
         self.pair_position = QLabel("等待导入")
         self.pair_position.setAlignment(Qt.AlignmentFlag.AlignCenter)
         navigation.addWidget(self.previous_pair)
@@ -31,6 +34,7 @@ class ImportPage:
         self.previous_pair.clicked.connect(lambda: self.browse_pair(-1))
         self.next_pair.clicked.connect(lambda: self.browse_pair(1))
         preview_row = QHBoxLayout()
+        preview_row.setSpacing(12)
         self.import_titles = []
         self.import_views = []
         for side in ("Left", "Right"):

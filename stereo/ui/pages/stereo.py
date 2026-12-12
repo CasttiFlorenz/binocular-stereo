@@ -13,14 +13,18 @@ class StereoPage:
         self.stereo_table = self.result_table(("指标", "结果"))
         form.addRow(self.stereo_table)
         rect_controls = QHBoxLayout()
+        rect_controls.setSpacing(8)
         self.previous_rect = QPushButton("← 上一对")
         self.next_rect = QPushButton("下一对 →")
         self.rect_pair = QComboBox()
         self.rect_mode = QComboBox()
         self.rect_mode.addItems(["校正后 · 含参考线", "原始图对"])
-        for widget in (self.previous_rect, self.rect_pair, self.next_rect, self.rect_mode):
+        for widget in (self.previous_rect, self.rect_pair, self.next_rect):
             rect_controls.addWidget(widget)
             widget.setEnabled(False)
+        rect_controls.setStretch(1, 1)
+        self.rect_mode.setEnabled(False)
+        form.addRow("预览模式", self.rect_mode)
         self.previous_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()-1))
         self.next_rect.clicked.connect(lambda: self.rect_pair.setCurrentIndex(self.rect_pair.currentIndex()+1))
         self.rect_pair.currentIndexChanged.connect(self.show_rect_pair)
@@ -45,11 +49,12 @@ class StereoPage:
             rotation_angle = np.degrees(np.linalg.norm(rotation_vector))
             self.fill_results(self.stereo_table, [
                 ("使用图对", str(m["count"])),
-                ("联合重投影 RMS（px）", f"{m['rms']:.3f}"),
+                ("重投影 RMS (px)", f"{m['rms']:.3f}"),
                 ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
                 ("相对旋转角（°）", f"{rotation_angle:.3f}"),
-                ("标定图校正后纵差 P95（px）", f"{m['vertical']:.3f}"),
-                ("平移 Tx, Ty, Tz（mm）", ", ".join(f"{v:+.3f}" for v in m["t"].ravel())),
+                ("纵差 P95 (px)", f"{m['vertical']:.3f}"),
+                *[(f"平移 {axis}（mm）", f"{value:+.3f}")
+                  for axis, value in zip(("Tx", "Ty", "Tz"), m["t"].ravel())],
             ])
             self.rect_pair.blockSignals(True)
             self.rect_pair.clear()
