@@ -118,7 +118,14 @@ class FastStereoEngine:
                 and profile.get("torch_version") == torch.__version__
                 and profile.get("gpu") == torch.cuda.get_device_name(0)
             )
-        torch._dynamo.config.disable = not compiling
+        # 显式导入子模块，避免依赖其他库预先把 Dynamo 挂载到 torch 命名空间。
+        try:
+            dynamo_config = importlib.import_module("torch._dynamo.config")
+        except ImportError as error:
+            raise RuntimeError(
+                f"当前 PyTorch {torch.__version__} 无法加载 Dynamo，请检查服务器的 PyTorch 安装；项目基线为 2.6.0。"
+            ) from error
+        dynamo_config.disable = not compiling
         self.compiling = compiling
         sys.path.insert(0, str(repo))
         importlib.import_module("core.foundation_stereo")
@@ -136,7 +143,7 @@ class FastStereoEngine:
                 raise ValueError(
                     "torch.compile 缺少 Triton；请安装 requirements-acceleration.txt。"
                 ) from error
-            if torch._dynamo.config.disable:
+            if dynamo_config.disable:
                 raise RuntimeError(
                     "torch.compile 仍被环境变量禁用，请在新进程中启动 compile 后端。"
                 )
@@ -153,7 +160,9 @@ class FastStereoEngine:
             search = disparity_limit(q, near, left.shape[1])
             height, width = left.shape[:2]
             signature = ((width + 31) // 32 * 32, (height + 31) // 32 * 32, search, ITERATIONS)
+            load_start = perf_counter()
             self._load(signature)
+            load_ms = (perf_counter() - load_start) * 1000
             import torch
 
             self.network.args.max_disp = search
@@ -174,6 +183,8 @@ class FastStereoEngine:
                     self.weights, padded_width, padded_height, search, ITERATIONS
                 )
                 ready = False
+                gpu_start = torch.cuda.Event(enable_timing=True)
+                gpu_end = torch.cuda.Event(enable_timing=True)
                 if plan.is_file() and metadata.is_file():
                     try:
                         ready = (
@@ -205,14 +216,18 @@ class FastStereoEngine:
                         self.trt_key = key
                     mean = a.new_tensor([123.675, 116.28, 103.53]).view(1, 3, 1, 1)
                     std = a.new_tensor([58.395, 57.12, 57.375]).view(1, 3, 1, 1)
-                    predicted = self.trt_runner((a - mean) / std, (b - mean) / std)
+                    normalized_a, normalized_b = (a - mean) / std, (b - mean) / std
+                    gpu_start.record()
+                    predicted = self.trt_runner(normalized_a, normalized_b)
                     actual_backend = "tensorrt"
                 else:
+                    gpu_start.record()
                     with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
                         predicted = self.forward(
                             a, b, iters=ITERATIONS, test_mode=True, optimize_build_volume="pytorch1"
                         )
                     actual_backend = "torch.compile" if self.compiling else "pytorch"
+                gpu_end.record()
                 disparity = padder.unpad(predicted.float())[0, 0].cpu().numpy().copy()
                 self.last_info = dict(
                     method="Fast-FoundationStereo",
@@ -225,6 +240,9 @@ class FastStereoEngine:
                     tiling=False,
                     backend=actual_backend,
                     processing_ms=(perf_counter() - start) * 1000,
+                    model_load_ms=load_ms,
+                    model_gpu_ms=gpu_start.elapsed_time(gpu_end),
+                    gpu=torch.cuda.get_device_name(0),
                 )
                 if actual_backend == "torch.compile":
                     self.last_info["compiled_graphs"] = int(

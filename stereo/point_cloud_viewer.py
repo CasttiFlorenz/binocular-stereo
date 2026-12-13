@@ -60,7 +60,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
         description.add_typeface_for_language(str(font), "zh")
         application.set_font(gui.Application.DEFAULT_FONT_ID, description)
     window = application.create_window(
-        "三维点云 — Open3D", width, height + 44, *position
+        "三维点云 — Fast-FoundationStereo", width, height + 44, *position
     )
     # 查看器不持有未保存状态，关闭时直接结束子进程，避免渲染器析构阻塞。
     window.set_on_close(lambda: os._exit(0))

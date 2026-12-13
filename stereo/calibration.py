@@ -53,9 +53,7 @@ def mono(dataset, pattern, square):
             corners.items(), rotations, translations
         ):
             projected, _ = cv.projectPoints(board, rotation, translation, k, d)
-            # OpenCV can return N×2 or N×1×2. Pair points before subtracting.
-            residuals = projected.reshape(-1, 2) - measured.reshape(-1, 2)
-            errors = np.linalg.norm(residuals, axis=1)
+            errors = np.linalg.norm((projected - measured).reshape(-1, 2), axis=1)
             diagnostics[name] = (projected, float(np.sqrt(np.mean(errors**2))))
         results.append((rms, k, d, corners, diagnostics))
     return board, size, results, sample

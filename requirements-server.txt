@@ -1,0 +1,12 @@
+# 无界面服务器依赖；先单独安装与服务器驱动兼容的 CUDA PyTorch。
+numpy
+opencv-python-headless
+torch==2.6.0
+torchvision==0.21.0
+timm
+einops
+omegaconf
+scipy
+scikit-image
+imageio
+pyyaml

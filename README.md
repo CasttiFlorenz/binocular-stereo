@@ -2,11 +2,13 @@
 
 基于 OpenCV、Fast-FoundationStereo、PySide6 和 Open3D 的桌面应用，支持双目标定、连续深度预览和单帧彩色点云重建。
 
+程序支持 Fast-FoundationStereo 或传统 OpenCV SGBM 两种方法。SGBM 沿用双向匹配、边缘延拓与左右一致性检查，在本机 CPU 上运行，无需模型，不支持 SSH；两种算法共用原有标定、深度范围、分辨率、单帧导出和完整 Open3D 查看流程。点云重建和选择的算法保持一致，复用最后有效深度时保持该帧原算法及参数。
+
 ## 环境要求
 
-- Windows 10/11、Python 3.10。Fast-FoundationStereo 需支持 CUDA 的 NVIDIA 显卡。
+- 桌面端使用 Windows 10/11，项目基线为 Python 3.10。本机运行深度模型需要支持 CUDA 的 NVIDIA 显卡；SGBM 和远程推理不要求本机具备 CUDA 显卡。
 - 输出左右拼接图像的 USB 双目相机；相机每眼采集尺寸须与标定图像一致。
-- **仅使用 Fast-FoundationStereo 时需要其官方源码和权重**，不随本仓库分发。使用时请遵守上游的代码和模型许可。
+- **选择 Fast-FoundationStereo 时，官方源码和权重均为必需依赖**，不随本仓库分发。仅使用 SGBM 时可跳过模型源码及权重准备；使用模型时请遵守上游许可。
 
 ## 快速开始
 
@@ -57,10 +59,10 @@ JSON 路径请使用 `/` 或转义后的 `\\`；相对路径以本项目根目�
 1. **导入图对**：选择左右图像目录，同名文件组成一对。`assets/left`、`assets/right` 提供示例标定图对。
 2. **单目标定**：填写棋盘内角点行列数与实测格长，分别标定左右相机。示例默认 9×6、22.2 mm，使用自己的棋盘时须修改。
 3. **双目标定**：联合标定，检查误差指标以及左右同名点是否接近同一水平线。
-4. **拍照与实时深度**：选择深度算法、缩放比例和深度范围。Fast-FoundationStereo 可选推理后端，OpenCV SGBM 使用 CPU 和左右一致性检查，再打开摄像头。停止采集后可修改参数。
-5. **深度与点云**：默认沿用第 04 步的算法，可单独切换后再输出点云。输出最后一帧有效深度或已保存原始图对的完整彩色点云，在右侧交互查看，也可单独打开窗口放大。
+4. **拍照与实时深度**：选择缩放比例、推理后端和深度范围，再打开摄像头。停止采集后可修改参数。
+5. **深度与点云**：输出最后一帧有效深度或已保存原始图对的完整彩色点云，在右侧交互查看，也可单独打开窗口放大。
 
-相机自动识别优先使用 USB 标识 `1BCF:0B15`，其次匹配唯一名为 `USB Camera` 的设备。其他硬件需适配 `stereo/ui/native_camera.py` 中的设备选择逻辑。
+相机等硬件需适配 `stereo/ui/native_camera.py` 中的设备选择逻辑。
 
 ## 深度与推理设置
 
@@ -68,7 +70,7 @@ JSON 路径请使用 `/` 或转义后的 `\\`；相对路径以本项目根目�
 | --- | --- |
 | 深度缩放比例 | `1/3`、`0.5`、`1`，默认 `1/3`；缩放时同步变换标定参数 |
 | 深度范围 | 默认 0.3–3 m；允许设置 0.10–50 m，且下界须小于上界 |
-| 迭代次数 | 8 次 |
+| 模型迭代次数 | Fast-FoundationStereo 固定 8 次；SGBM 不使用此参数 |
 | `auto` | 优先采用已验证且配置匹配的 compile，其次匹配的 TensorRT 引擎，否则普通 PyTorch |
 | `compile` | 使用 `torch.compile`；首次编译及新进程加载缓存可能较慢 |
 | `tensorrt` | 使用与本机 GPU、权重、尺寸及视差范围匹配的已验证引擎 |
@@ -76,7 +78,7 @@ JSON 路径请使用 `/` 或转义后的 `\\`；相对路径以本项目根目�
 
 允许设置的深度边界不代表相机在整个范围内可靠测距。近距离导致视差超过图像宽度时，应用会拒绝启动；显存不足时会释放 GPU 推理进程并提示重新选择参数。连续深度的帧率与延迟取决于硬件、分辨率及后端；有效像素比例表示覆盖率，不代表测量准确率。
 
-右目深度预览由左目结果重投影生成，遮挡区域保留空洞。点云导出使用全部有效点。主窗口最多预览 12 万个点，左键旋转、右键平移、滚轮缩放。点击“放大查看”通过 Open3D 加载完整点云，初始视角优先从配套标定恢复；左键旋转、Shift+左键平移、滚轮缩放，F/R 恢复正视角。
+右目深度预览由左目结果重投影生成，遮挡区域保留空洞。点云导出使用全部有效点。初始视角优先从配套标定恢复；左键旋转、Shift+左键平移、滚轮缩放，F/R 恢复正视角。
 
 ### 可选加速
 
@@ -84,13 +86,29 @@ JSON 路径请使用 `/` 或转义后的 `\\`；相对路径以本项目根目�
 python -m pip install -r requirements-acceleration.txt --extra-index-url https://pypi.nvidia.com
 ```
 
-安装后可在界面显式选择 `compile`；没有验证记录的新环境中，`auto` 会使用普通 PyTorch。TensorRT 需在目标机器上构建：
+安装后可在界面显式选择 `compile`；没有验证记录的新环境中，`auto` 会使用普通 PyTorch。在目标机器生成 auto 的验证记录：
+
+```cmd
+python scripts\prepare_compile.py --pair "<RECTIFIED_PAIR_DIR>" --calibration "<CALIBRATION_NPZ>"
+```
+
+工具分别运行普通与编译模型、对照视差，成功后生成被 Git 忽略的 `.torch_cache/compile_ready.json`。工具源码随仓库分发，缓存不分发。TensorRT 需在目标机器上构建：
 
 ```cmd
 python scripts\build_acceleration.py --pair "<RECTIFIED_PAIR_DIR>" --calibration "<CALIBRATION_NPZ>"
 ```
 
-将 `<RECTIFIED_PAIR_DIR>` 替换为包含**原始标定尺寸、已校正** `left.png`、`right.png` 的目录，将 `<CALIBRATION_NPZ>` 替换为该原尺寸的标定文件。构建工具会进行输出对照，通过后才启用引擎。默认构建 `1/3` 分辨率、8 次迭代、0.3 m 最近距离的配置；其他尺寸和视差范围需要对应引擎。可用 `--optimization-level 0–5` 调整搜索强度，重建已有引擎时添加 `--force`。
+将 `<RECTIFIED_PAIR_DIR>` 替换为包含**已校正** `left.png`、`right.png` 的目录，将 `<CALIBRATION_NPZ>` 替换为与图片尺寸匹配的标定文件。两个工具默认按输入图像的 `1/3` 分辨率、8 次迭代、0.3 m 最近距离准备；若输入已经是所需的 640×360 处理图，使用 `--scale 1`，避免重复缩小。`--near` 设置最近距离（米），必须与实时请求匹配。原尺寸图片与原尺寸标定也可用默认参数处理。
+
+TensorRT 构建工具同样进行输出对照，通过后才启用引擎。其他尺寸和视差范围需要对应引擎。可用 `--optimization-level 0–5` 调整搜索强度，重建已有引擎时添加 `--force`。
+
+## 可选远程 GPU 推理
+
+拍照与实时深度部分可将“推理位置”从默认本机切换到远程服务器，独立选择推理后端。相机、Qt 和点云仍留在本地；服务器只运行 `python -m stereo.server --port 8765`，通过 SSH 隧道连接，无需 PySide6 或 Open3D。
+
+服务器使用 `requirements-server.txt`。详细更新清单、模型路径配置、SSH 命令与操作步骤见 [远程部署指南](docs/remote-inference.md)。远程失败会提示错误，不会自动改用本机 GPU。
+
+拍照与实时深度部分提供分项耗时诊断和实际 GPU/后端显示，用于区分模型、通信与本地处理成本。HTTP 往返包含服务端处理，“传输/协议余量”只是估算；各项存在包含关系，不能全部相加。服务端计时需要两端同步代码并重启服务。
 
 ## 文件与结果
 
@@ -100,12 +118,17 @@ python scripts\build_acceleration.py --pair "<RECTIFIED_PAIR_DIR>" --calibration
 
 重建目录中的左右图已经校正和缩放，不能当作原始采集图再次校正。`calibration.npz` 对应处理分辨率，`calibration_original.npz` 对应原始分辨率，两者不可混用。
 
+停止采集后默认复用最后有效深度的独立快照，无需保存图片或重新连接推理服务。随后修改参数不会改变该历史帧的深度范围；深度与点云会注明原范围。主动选择“从原始左右图重建…”时才按当前设置重新处理，重新标定后旧标定的快照不可复用。
+
 ## 项目结构
 
 ```text
 app.py                         桌面入口
 stereo/                        标定、推理、重建及界面
+stereo/server.py                无界面远程推理服务入口
 scripts/build_acceleration.py  TensorRT 引擎构建工具
+scripts/prepare_compile.py     编译模型并准备 auto 验证配置
+docs/remote-inference.md        Linux 服务与本地 SSH 隧道指南
 assets/                        示例标定图像
 config.example.json            可选路径配置模板
 ```

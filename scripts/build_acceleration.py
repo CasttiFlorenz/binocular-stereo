@@ -21,6 +21,10 @@ def main():
         help="包含原始标定尺寸、已校正的 left.png 和 right.png 的目录",
     )
     parser.add_argument("--calibration", type=Path)
+    parser.add_argument(
+        "--scale", type=float, default=1 / 3, help="相对于输入图像的缩放比例，已处理图像可使用 1"
+    )
+    parser.add_argument("--near", type=float, default=0.3, help="最近距离，单位米")
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
         "--optimization-level",
@@ -30,6 +34,8 @@ def main():
         help="TensorRT 策略搜索强度（0–5），0 用于快速构建",
     )
     args = parser.parse_args()
+    if not 0 < args.scale <= 1 or not 0.1 <= args.near < 50:
+        parser.error("要求 0 < scale ≤ 1 且 0.1 ≤ near < 50 m。")
     os.environ["FFS_BACKEND"] = "torch"
     os.environ["TORCH_COMPILE_DISABLE"] = "1"
     os.environ.setdefault("TRITON_CACHE_DIR", str(ROOT / ".torch_cache" / "triton"))
@@ -40,18 +46,18 @@ def main():
 
     from stereo import core
     from stereo.acceleration import TensorRTRunner, artifact_paths, weight_hash
-    from stereo.fast_stereo import ITERATIONS, SCALE, disparity_limit, model_paths
+    from stereo.fast_stereo import ITERATIONS, disparity_limit, model_paths
 
     repo, weights = model_paths()
     calibration = args.calibration or args.pair / "calibration.npz"
     with np.load(calibration) as stored:
         original = dict(stored)
     images, model = core.prepare_depth(
-        [core.read(args.pair / name) for name in ("left.png", "right.png")], original
+        [core.read(args.pair / name) for name in ("left.png", "right.png")], original, args.scale
     )
     height, width = images[0].shape[:2]
     padded_height, padded_width = (height + 31) // 32 * 32, (width + 31) // 32 * 32
-    search = disparity_limit(model["q"], 300, width)
+    search = disparity_limit(model["q"], args.near * 1000, width)
     plan, metadata_path = artifact_paths(weights, padded_width, padded_height, search, ITERATIONS)
     if plan.exists() and not args.force:
         raise FileExistsError(f"{plan} 已存在；重新构建请显式传入 --force。")
@@ -69,7 +75,7 @@ def main():
         normalization="imagenet_rgb_0_255",
         precision="fp16",
         validated=False,
-        scale=SCALE,
+        scale=args.scale,
     )
     metadata["builder_optimization_level"] = args.optimization_level
     previous = {}
@@ -167,7 +173,7 @@ def main():
     from stereo.fast_stereo import get_engine
 
     engine = get_engine()
-    reference = engine.compute(*images, model["q"], 300)
+    reference = engine.compute(*images, model["q"], args.near * 1000)
     tensors = [
         torch.from_numpy(image[..., ::-1].copy()).permute(2, 0, 1).unsqueeze(0).cuda().float()
         for image in images

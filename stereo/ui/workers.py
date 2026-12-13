@@ -7,6 +7,22 @@ from PySide6.QtCore import QThread, Signal
 from .. import core
 
 
+class TimedInference:
+    """记录一次推理调用的完整耗时及对应帧的后端信息。"""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.elapsed_ms = 0.0
+        self.info = {}
+
+    def compute(self, *args):
+        start = monotonic()
+        result = self.engine.compute(*args)
+        self.elapsed_ms = (monotonic() - start) * 1000
+        self.info = dict(self.engine.last_info)
+        return result
+
+
 class Task(QThread):
     result = Signal(object)
     failure = Signal(str)
@@ -82,6 +98,8 @@ class Live(QThread):
                 images, working_model = core.prepare_depth(
                     core.rectify(pair, self.model), self.model, self.scale
                 )
+                preprocessed = monotonic()
+                timed_engine = TimedInference(self.engine) if self.engine is not None else None
                 show_right = self.right_depth_enabled
                 computed = core.reconstruct(
                     images,
@@ -89,17 +107,30 @@ class Live(QThread):
                     near,
                     far,
                     right_preview=show_right,
-                    **({"engine": self.engine} if self.engine is not None else {}),
+                    **({"engine": timed_engine} if timed_engine is not None else {}),
                 )
                 result, right_color = computed if show_right else (computed, None)
-                self.latest = images, result
-                self.latest_preview = pair, self.latest, right_color
-                self.processing_ms = (monotonic() - processing_start) * 1000
-                self.latency_ms = (monotonic() - source_timestamp) * 1000
+                completed = monotonic()
+                self.processing_ms = (completed - processing_start) * 1000
+                self.latency_ms = (completed - source_timestamp) * 1000
                 count += 1
                 elapsed = monotonic() - start
                 if elapsed >= 1:
                     self.fps = count / elapsed
                     start, count = monotonic(), 0
+                timing = dict(
+                    preprocess_ms=(preprocessed - processing_start) * 1000,
+                    inference_call_ms=timed_engine.elapsed_ms if timed_engine else 0.0,
+                    postprocess_ms=(completed - preprocessed) * 1000
+                    - (timed_engine.elapsed_ms if timed_engine else 0.0),
+                    info=timed_engine.info if timed_engine else {},
+                    completed_at=completed,
+                    source_timestamp=source_timestamp,
+                    processing_ms=self.processing_ms,
+                    latency_ms=self.latency_ms,
+                    fps=self.fps,
+                )
+                self.latest = images, result
+                self.latest_preview = pair, self.latest, right_color, timing
         except Exception as error:
             self.failure.emit(str(error))

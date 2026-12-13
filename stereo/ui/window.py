@@ -47,6 +47,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.pending_mono = None
         self.capture_completed = False
         self.last_capture = None
+        self.last_depth_snapshot = None
         self.depth_settings = (300, 3000)
         self.pair_index = 0
         self.root = Path(__file__).resolve().parents[2]
@@ -283,7 +284,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
             self.status.setText("正在处理。请等待当前步骤完成。")
             event.ignore()
         else:
-            from ..inference_process import get_engine
+            from ..inference import get_engine
 
             get_engine().close()
             self.cloud_preview.close_viewer()

@@ -1,6 +1,7 @@
 # 本地开发材料与私有配置
 /dev/
 /config.local.json
+/config.*.local.json
 .env
 .env.*
 !.env.example
@@ -9,14 +10,36 @@
 __pycache__/
 *.py[cod]
 .venv/
+/venv/
+/env/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+/htmlcov/
+/build/
+/dist/
+*.egg-info/
 *.log
+
+# 编辑器与操作系统临时文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
 
 # 采集与重建输出
 /captures/
 /reconstructions/
 /reconstruction_*/
+*.ply
+*.pcd
+*.npy
+*.npz
 
 # 外部源码、模型与本机编译产物
 /third_party/
@@ -26,9 +49,14 @@ __pycache__/
 /models/
 *.pth
 *.pt
+*.ckpt
+*.safetensors
+*.whl
 *.onnx
 *.engine
 *.plan
+*.timing
+*.partial
 /engines/
 /.torch_cache/
 /.triton_cache/

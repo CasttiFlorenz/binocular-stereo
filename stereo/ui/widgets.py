@@ -3,15 +3,37 @@
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QTableWidget,
     QToolButton,
 )
+
+
+class IgnoreWheel:
+    """将滚轮事件交还父级滚动区域，避免误改参数。"""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class ScrollSafeComboBox(IgnoreWheel, QComboBox):
+    """保留点击与键盘选择，禁用控件本身的滚轮切换。"""
+
+
+class ScrollSafeSpinBox(IgnoreWheel, QSpinBox):
+    """保留输入与加减按钮，禁用整数参数的滚轮修改。"""
+
+
+class ScrollSafeDoubleSpinBox(IgnoreWheel, QDoubleSpinBox):
+    """保留输入与加减按钮，禁用小数参数的滚轮修改。"""
 
 
 class Chevron(QToolButton):
