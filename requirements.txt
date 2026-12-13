@@ -3,6 +3,7 @@ numpy
 opencv-python
 PySide6
 open3d
+plyfile==1.1.2
 torch==2.6.0
 torchvision==0.21.0
 timm

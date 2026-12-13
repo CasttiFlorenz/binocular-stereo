@@ -34,6 +34,7 @@ class StereoPage:
 
         def done(model):
             self.model = model
+            self.update_distance_limits()
             self.update_live_stats()
             self.output = None
             self.valid_pair = None
