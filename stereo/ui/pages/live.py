@@ -2,7 +2,7 @@
 
 import cv2 as cv
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from ... import core
 from ...fast_stereo import disparity_limit
+from ...reconstruction import OpenCVStereo
 from ...images import save_capture
 from ...inference_process import get_engine
 from ..native_camera import open_stereo_module
@@ -25,6 +26,21 @@ from ..workers import Live
 
 
 class LivePage:
+    def algorithm_picker(self, form):
+        picker = QComboBox()
+        picker.addItem("Fast-FoundationStereo", "ffs")
+        picker.addItem("OpenCV SGBM", "opencv")
+        form.addRow("深度算法", picker)
+        return picker
+
+    def live_algorithm_changed(self, index):
+        show_ffs = self.live_algorithm.currentData() == "ffs"
+        for field in (self.scale_choice, self.backend_choice):
+            self.live_form.setRowVisible(field, show_ffs)
+        self.backend_choice.setEnabled(show_ffs)
+        self.cloud_algorithm.setCurrentIndex(index)
+        self.update_live_stats()
+
     def build_live_page(self):
         form, workspace = self.page("拍照与实时深度")
         self.capture_tab = self.tabs.count() - 1
@@ -41,26 +57,28 @@ class LivePage:
             form.addRow(choice)
             choice.toggled.connect(self.update_depth_views)
 
+        self.live_algorithm = self.algorithm_picker(form)
+        self.live_algorithm.currentIndexChanged.connect(self.live_algorithm_changed)
         self.scale_choice = QComboBox()
         for label, value in [
-            ("0.333（1/3，速度优先）", 1 / 3),
-            ("0.5（半分辨率）", 0.5),
-            ("1（原分辨率，显存需求高）", 1.0),
+            ("1/3（快速）", 1 / 3),
+            ("1/2（均衡）", 0.5),
+            ("1（原图）", 1.0),
         ]:
             self.scale_choice.addItem(label, value)
         self.backend_choice = QComboBox()
         for label, value in [
-            ("auto（优先已验证 compile）", "auto"),
-            ("torch.compile", "compile"),
-            ("TensorRT", "tensorrt"),
-            ("普通 PyTorch", "torch"),
+            ("自动（优先已编译配置）", "auto"),
+            ("torch.compile（自动编译加速）", "compile"),
+            ("TensorRT（预建引擎加速）", "tensorrt"),
+            ("PyTorch（直接运行）", "torch"),
         ]:
             self.backend_choice.addItem(label, value)
         import os
 
         index = self.backend_choice.findData(os.environ.get("FFS_BACKEND", "auto").lower())
         self.backend_choice.setCurrentIndex(max(0, index))
-        form.addRow("深度分辨率 scale", self.scale_choice)
+        form.addRow("深度倍率", self.scale_choice)
         form.addRow("推理后端", self.backend_choice)
         self.near_choice, self.far_choice = QDoubleSpinBox(), QDoubleSpinBox()
         for control, value in ((self.near_choice, 0.3), (self.far_choice, 3.0)):
@@ -71,10 +89,8 @@ class LivePage:
             control.setValue(value)
         form.addRow("最近距离", self.near_choice)
         form.addRow("最远距离", self.far_choice)
-        self.settings_hint = self.text_row(form)
-        self.settings_hint.setText(
-            "停止采集后修改。范围 0.10–50 m，仅为允许设置的边界，不代表相机在整个范围内可靠。TensorRT 需要匹配尺寸与视差的本机引擎；新配置编译可能较慢。"
-        )
+        self.live_form = form
+        self.update_distance_limits()
         for control in (self.scale_choice, self.backend_choice):
             control.currentIndexChanged.connect(self.depth_options_changed)
         for control in (self.near_choice, self.far_choice):
@@ -113,8 +129,27 @@ class LivePage:
         self.live_timer.timeout.connect(self.refresh_live)
         self.raw_sample = None
 
+    def update_distance_limits(self):
+        lower = 0.10
+        if self.model is not None:
+            scale = self.scale_choice.currentData()
+            size = tuple(round(v * scale) for v in self.model["size"])
+            q = core.depth_model(self.model, size)["q"]
+            # disparity_limit reserves 16 pixels and rounds up to blocks of 32.
+            d = ((size[0] - 1) // 32) * 32 - 16
+            denominator = q[3, 2] * d + q[3, 3]
+            if d > 0 and denominator > 0:
+                mm = (q[2, 2] * d + q[2, 3]) / denominator
+                lower = max(lower, np.ceil(mm / 10) / 100)
+        near, far = self.near_choice, self.far_choice
+        with QSignalBlocker(near), QSignalBlocker(far):
+            far.setMinimum(lower + 0.01)
+            near.setRange(lower, far.value() - 0.01)
+            far.setMinimum(near.value() + 0.01)
+        self.depth_settings = (round(near.value() * 1000), round(far.value() * 1000))
+
     def depth_options_changed(self, *_):
-        self.depth_settings = (self.near_choice.value() * 1000, self.far_choice.value() * 1000)
+        self.update_distance_limits()
         self.output = None
         self.valid_pair = None
         if hasattr(self, "cloud_input_label"):
@@ -123,7 +158,7 @@ class LivePage:
         if hasattr(self, "live_stats"):
             self.update_live_stats()
 
-    def apply_depth_options(self):
+    def apply_depth_options(self, algorithm):
         near, far = self.depth_settings
         if not 100 <= near < far <= 50000:
             raise ValueError("深度范围无效：请满足 0.10 m ≤ 最近距离 < 最远距离 ≤ 50 m。")
@@ -132,6 +167,8 @@ class LivePage:
             size = tuple(round(v * scale) for v in self.model["size"])
             working = core.depth_model(self.model, size)
             search = disparity_limit(working["q"], near, size[0])
+            if algorithm == "opencv":
+                return scale, OpenCVStereo(search)
             if self.backend_choice.currentData() == "tensorrt":
                 from ...acceleration import artifact_paths
                 from ...fast_stereo import ITERATIONS, model_paths
@@ -149,7 +186,7 @@ class LivePage:
                         "当前分辨率/最近距离没有匹配的 TensorRT 引擎，请重选 auto 或 compile，或先构建引擎。"
                     )
         get_engine().configure(self.backend_choice.currentData(), scale)
-        return scale
+        return scale, get_engine()
 
     def inference_failed(self, message):
         if any(
@@ -173,26 +210,28 @@ class LivePage:
     def update_live_stats(self, result=None):
         if result is not None:
             fps = self.live.fps
-            self.live_stats.item(3, 1).setText(f"{fps:.2f} FPS" if fps else "—")
-            self.live_stats.item(4, 1).setText(f"{result[3].mean():.1%}")
-            self.live_stats.item(5, 1).setText(f"{self.live.processing_ms:.0f} ms")
-            self.live_stats.item(6, 1).setText(f"{self.live.latency_ms:.0f} ms")
-            self.live_stats.item(7, 1).setText(get_engine().last_info.get("backend", "—"))
+            values = (
+                f"{fps:.2f} FPS" if fps else "—",
+                f"{result[3].mean():.1%}",
+                f"{self.live.processing_ms:.0f} ms",
+                f"{self.live.latency_ms:.0f} ms",
+                self.live.engine.last_info.get("backend", "—"),
+            )
+            start = self.live_stats.rowCount() - len(values)
+            for row, value in enumerate(values, start):
+                self.live_stats.item(row, 1).setText(value)
             return
         model = self.model
         near, far = self.depth_settings
+        resolutions = [("单目分辨率", "%d × %d" % tuple(model["size"]) if model else "—")]
+        if self.live_algorithm.currentData() == "ffs":
+            scale = self.scale_choice.currentData()
+            size = " × ".join(str(round(v * scale)) for v in model["size"]) if model else "—"
+            resolutions.append(("深度输出分辨率", size))
         self.fill_results(
             self.live_stats,
             [
-                (
-                    "采集/深度分辨率",
-                    (
-                        f"{model['size'][0]}×{model['size'][1]} / "
-                        f"{round(model['size'][0] * self.scale_choice.currentData())}×{round(model['size'][1] * self.scale_choice.currentData())}"
-                    )
-                    if model
-                    else "—",
-                ),
+                *resolutions,
                 ("基线", f"{np.linalg.norm(model['t']):.1f} mm" if model else "—"),
                 ("深度范围", f"{near / 1000:g} – {far / 1000:g} m"),
                 ("深度帧率", "—"),
@@ -252,7 +291,7 @@ class LivePage:
             return
         width, height = self.model["size"]
         try:
-            scale = self.apply_depth_options()
+            scale, engine = self.apply_depth_options(self.live_algorithm.currentData())
             self.native_camera = open_stereo_module((width * 2, height), self)
         except (RuntimeError, ValueError) as error:
             self.status.setText(str(error))
@@ -266,9 +305,9 @@ class LivePage:
             self,
             native=self.native_camera,
             scale=scale,
-            engine=get_engine(),
+            engine=engine,
         )
-        for control in (self.scale_choice, self.backend_choice, self.near_choice, self.far_choice):
+        for control in (self.live_algorithm, self.scale_choice, self.backend_choice, self.near_choice, self.far_choice):
             control.setEnabled(False)
         self.update_depth_views()
         self.saved_input.setEnabled(False)
@@ -288,7 +327,7 @@ class LivePage:
         self.live.finished.connect(self.live_finished)
         self.sync_workflow()
         self.live_button.setText("停止采集")
-        self.status.setText("等待摄像头与深度，首次加载或编译可能较慢。")
+        self.status.setText("等待摄像头与深度，首次加载或编译可能较慢。" if self.live_algorithm.currentData() == "ffs" else "等待摄像头与深度。")
         self.live_timer.start()
         self.live.start()
         self.native_camera.start()
@@ -351,6 +390,8 @@ class LivePage:
             self.clear_cloud_result()
             self.cloud_input_label.setText("最近有效深度帧")
             self.capture_completed = True
+        self.output_algorithm = self.live_algorithm.currentData()
+        self.output_info = dict(self.live.engine.last_info)
         self.live.deleteLater()
         self.live = None
         self.native_camera.stop()
@@ -360,7 +401,8 @@ class LivePage:
         self.live_button.setText("打开摄像头")
         self.live_button.setEnabled(True)
         self.take_photo.setEnabled(False)
-        for control in (self.scale_choice, self.backend_choice, self.near_choice, self.far_choice):
+        for control in (self.live_algorithm, self.scale_choice, self.backend_choice, self.near_choice, self.far_choice):
             control.setEnabled(True)
+        self.backend_choice.setEnabled(self.live_algorithm.currentData() == "ffs")
         if self.status.text().startswith(("深度 ", "等待摄像头")):
             self.status.setText("采集已停止。")

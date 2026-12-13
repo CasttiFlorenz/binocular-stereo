@@ -6,6 +6,44 @@ import numpy as np
 from .fast_stereo import SCALE, get_engine
 
 
+def matcher(search, *, minimum=0):
+    return cv.StereoSGBM_create(minDisparity=minimum, numDisparities=search, blockSize=5,
+        P1=200, P2=800, uniquenessRatio=10, disp12MaxDiff=1,
+        speckleWindowSize=100, speckleRange=2, mode=cv.STEREO_SGBM_MODE_SGBM_3WAY)
+
+
+def match_edges(engine, first, second):
+    # SGBM skips a full search-width band even for small disparities.
+    # Extend only that border, then validate correspondences in real pixels.
+    count = engine.getNumDisparities()
+    left = count if engine.getMinDisparity() >= 0 else 0
+    padded = [cv.copyMakeBorder(im, 0, 0, left, count-left, cv.BORDER_REPLICATE)
+              for im in (first, second)]
+    return engine.compute(*padded)[:, left:left+first.shape[1]].astype(np.float32) / 16
+
+
+class OpenCVStereo:
+    """CPU SGBM with bidirectional consistency checking."""
+
+    def __init__(self, search):
+        self.forward = matcher(search)
+        self.reverse = matcher(search, minimum=1-search)
+        self.last_info = {"backend": "OpenCV SGBM", "num_disparities": search,
+                          "consistency_px": 1.5}
+
+    def compute(self, left, right, q, minimum):
+        a, b = [cv.cvtColor(im, cv.COLOR_BGR2GRAY) for im in (left, right)]
+        disparity = match_edges(self.forward, a, b)
+        reverse = match_edges(self.reverse, b, a)
+        rows, cols = np.nonzero((disparity > 0) & (disparity <= np.arange(a.shape[1])))
+        d = disparity[rows, cols]
+        back = reverse[rows, np.rint(cols - d).astype(np.int32)]
+        keep = (back >= self.reverse.getMinDisparity()) & (back < 0) & (np.abs(d + back) <= 1.5)
+        checked = np.full_like(disparity, -1)
+        checked[rows[keep], cols[keep]] = d[keep]
+        return checked
+
+
 def depth_model(model, size):
     """按缩放后的像素中心同步变换 Q、相机内参与投影矩阵。"""
     original = tuple(int(v) for v in model["size"])
