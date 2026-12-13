@@ -48,7 +48,12 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     source_width, source_height = model["size"]
     scale = min(1280 / source_width, 800 / source_height, 1.0)
     width, height = round(source_width * scale), round(source_height * scale)
-    cloud = o3d.io.read_point_cloud(str(cloud_path))
+    is_mesh = bool(o3d.io.read_file_geometry_type(str(cloud_path)) & o3d.io.CONTAINS_TRIANGLES)
+    if is_mesh:
+        cloud = o3d.io.read_triangle_mesh(str(cloud_path))
+        cloud.compute_vertex_normals()
+    else:
+        cloud = o3d.io.read_point_cloud(str(cloud_path))
     if cloud.is_empty():
         raise ValueError("点云为空，无法打开。")
     application = gui.Application.instance
@@ -60,7 +65,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
         description.add_typeface_for_language(str(font), "zh")
         application.set_font(gui.Application.DEFAULT_FONT_ID, description)
     window = application.create_window(
-        "三维点云 — Fast-FoundationStereo", width, height + 44, *position
+        "三维模型" if is_mesh else "三维点云", width, height + 44, *position
     )
     # 查看器不持有未保存状态，关闭时直接结束子进程，避免渲染器析构阻塞。
     window.set_on_close(lambda: os._exit(0))
@@ -68,7 +73,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     scene.scene = rendering.Open3DScene(window.renderer)
     scene.scene.set_background(np.array([0.08, 0.09, 0.11, 1.0], dtype=np.float32))
     material = rendering.MaterialRecord()
-    material.shader = "defaultUnlit"
+    material.shader = "defaultLit" if is_mesh else "defaultUnlit"
     material.point_size = 2.0
     material.sRGB_color = True
     # 禁止交互期间使用临时降采样副本，始终显示全部有效点。
@@ -93,7 +98,8 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     reset = gui.Button("恢复相机正视角 (F / R)")
     reset.set_on_clicked(reset_camera)
     toolbar.add_child(reset)
-    toolbar.add_child(gui.Label(f"全部有效点：{len(cloud.points):,}"))
+    count = f"三角面：{len(cloud.triangles):,}" if is_mesh else f"全部有效点：{len(cloud.points):,}"
+    toolbar.add_child(gui.Label(count))
     toolbar.add_stretch()
     window.add_child(toolbar)
     window.add_child(scene)
