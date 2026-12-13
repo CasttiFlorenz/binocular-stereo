@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -25,20 +26,21 @@ class DepthPage:
     def build_depth_page(self):
         form, workspace = self.page("深度与点云")
         self.cloud_input_dir = None
-        raw_button = self.button(form, "从原始左右图重建…", self.choose_cloud_pair)
-        raw_button.setObjectName("")
-        hint = self.text_row(form)
-        hint.setText(
-            "可选：选择同时包含 left.png、right.png 的原始相机图目录，例如 captures/pair_xxxxxx。不要选择已校正的 reconstructions 输出。"
+        self.add_cloud_action(
+            form, "从原始左右图重建", self.choose_cloud_pair,
+            "选择原始图对所在的文件夹。",
+            "1. 在第 04 步选择推理模式和深度范围。\n\n"
+            "2. 回到第 05 步，选择包含 left.png 和 right.png 的原始图对目录，点击“输出三维点云”。图像须与标定分辨率一致，且未经校正。\n\n"
+            "3. 在右侧查看点云。程序会将点云和深度图保存至 reconstructions 下的新文件夹。",
         )
-        history = self.button(form, "打开已有点云…", self.open_existing_cloud)
-        history.setObjectName("")
-        history_hint = self.text_row(form)
-        history_hint.setText(
-            "查看历史：选择 reconstructions/cloud_xxxxxxxx 中的 cloud_m.ply；同目录 calibration.npz 用于恢复相机视角。无需重新推理。"
+        self.add_cloud_action(
+            form, "打开已有点云", self.open_existing_cloud,
+            "选择 PLY 文件，直接查看已生成的点云。",
+            "1. 选择已有的 PLY 文件，例如重建结果文件夹中的 cloud_m.ply。程序将直接加载点云，无需重新计算深度。\n\n"
+            "2. 若同一文件夹中包含 calibration.npz，程序会恢复相机视角。若包含 depth.png，左侧会显示对应的深度图。",
         )
         self.cloud_input_label = self.text_row(form)
-        self.cloud_input_label.setText("默认复用最近有效深度；没有深度时使用最近保存的原始图对。")
+        self.cloud_input_label.setText("优先使用最近有效深度帧，其次使用已保存的图对。")
         self.button(form, "输出三维点云", self.calculate)
         depth_group = QGroupBox("深度图")
         depth_layout = QVBoxLayout(depth_group)
@@ -50,14 +52,30 @@ class DepthPage:
         form.addRow(self.cloud_stats)
         self.update_cloud_stats()
         controls = QHBoxLayout()
-        controls.addWidget(QLabel("Open3D 完整点云；可在右侧交互或单独放大"), 1)
-        reset = QPushButton("恢复相机正视角")
+        controls.addWidget(QLabel("Open3D 点云"), 1)
+        reset = QPushButton("恢复正视角")
         controls.addWidget(reset)
         workspace.addLayout(controls)
         self.cloud_preview = PointCloudView()
         self.cloud_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         reset.clicked.connect(self.cloud_preview.reset_view)
         workspace.addWidget(self.cloud_preview, 1)
+
+    def add_cloud_action(self, form, title, callback, tooltip, instructions):
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        action = QPushButton(title + "…")
+        action.setToolTip(tooltip)
+        action.clicked.connect(callback)
+        help_button = QPushButton("?")
+        help_button.setFixedWidth(34)
+        heading = title + "使用说明"
+        help_button.setAccessibleName(heading)
+        help_button.setToolTip(heading)
+        help_button.clicked.connect(lambda: QMessageBox.information(self, heading, instructions))
+        row.addWidget(action, 1)
+        row.addWidget(help_button)
+        form.addRow(row)
 
     def open_existing_cloud(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -118,13 +136,13 @@ class DepthPage:
             return
         self.clear_cloud_result()
         self.cloud_input_dir = folder
-        self.cloud_input_label.setText(folder.name)
+        self.cloud_input_label.setText(f"{folder.name} · {self.mode_label}")
         self.cloud_input_label.setToolTip(str(folder))
         return True
 
     def clear_cloud_result(self):
         self.cloud_input_dir = None
-        self.cloud_input_label.setText("默认复用最近有效深度；没有深度时使用最近保存的原始图对。")
+        self.cloud_input_label.setText("优先使用最近有效深度帧，其次使用已保存的图对。")
         self.cloud_input_label.setToolTip("")
         self.cloud_depth.setText("输出点云后显示")
         self.cloud_preview.clear_cloud()
@@ -144,7 +162,7 @@ class DepthPage:
             scale = (
                 self.apply_depth_options()
                 if captured is not None
-                else self.scale_choice.currentData()
+                else self.depth_scale
             )
         except (ValueError, RuntimeError) as error:
             self.inference_failed(str(error))

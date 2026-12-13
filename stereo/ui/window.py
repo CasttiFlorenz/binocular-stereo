@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,13 +28,16 @@ from .pages.depth import DepthPage
 from .pages.import_pairs import ImportPage
 from .pages.live import LivePage
 from .pages.monocular import MonocularPage
+from .pages.multiview import ScanPage
 from .pages.stereo import StereoPage
 from .theme import STYLE, LensMark
 from .widgets import ImagePreview, MetricTable, StepNavigation, WorkspacePages
 from .workers import Task
 
 
-class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
+class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, QWidget):
+    scan_message = Signal(str)
+
     def __init__(self):
         super().__init__()
         self.setObjectName("shell")
@@ -89,6 +92,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.build_stereo_page()
         self.build_live_page()
         self.build_depth_page()
+        self.build_scan_pages()
         self.tabs.currentChanged.connect(self.update_step_controls)
         self.sync_workflow()
 
@@ -97,7 +101,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         monocular = imported and self.mono is not None
         calibrated = monocular and self.model is not None
         # 查看历史 PLY 无需提前标定或连接相机。
-        ready = (True, imported, monocular, calibrated, True)
+        ready = (True, imported, monocular, calibrated, True, True, True)
         self.navigation.setEnabled(False)
         for index, allowed in enumerate(ready):
             self.tabs.setTabEnabled(
@@ -278,6 +282,12 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
         self.task.start()
 
     def closeEvent(self, event):
+        self.stop_scan_camera()
+        if self.scan_worker is not None:
+            self.scan_worker.finished.connect(self.close)
+            self.status.setText("正在结束深度预览…")
+            event.ignore()
+            return
         if self.task is not None or self.live is not None:
             if self.live is not None:
                 self.live.requestInterruption()
@@ -288,4 +298,5 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, QWidget):
 
             get_engine().close()
             self.cloud_preview.close_viewer()
+            self.scan_cloud.close_viewer()
             super().closeEvent(event)

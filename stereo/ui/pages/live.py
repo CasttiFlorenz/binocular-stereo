@@ -1,5 +1,6 @@
 """采集双目画面，配置推理参数并显示连续深度结果。"""
 
+import os
 from time import monotonic
 
 import cv2 as cv
@@ -7,7 +8,9 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFormLayout,
     QGridLayout,
+    QHBoxLayout,
     QGroupBox,
     QLabel,
     QLineEdit,
@@ -30,68 +33,79 @@ from ..workers import Live
 class LivePage:
     def build_live_page(self):
         form, workspace = self.page("拍照与实时深度")
+        self.live_form = form
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
         self.session_capture = False
         self.valid_pair = None
         self.capture_dir = self.root / "captures"
-        self.live_button = self.button(form, "打开摄像头", self.toggle_live)
-        self.take_photo = self.button(form, "保存左右图", self.capture_pair)
+        actions = QHBoxLayout()
+        self.live_button = QPushButton("打开摄像头")
+        self.live_button.setObjectName("primary")
+        self.live_button.clicked.connect(self.toggle_live)
+        self.take_photo = QPushButton("保存左右图")
+        self.take_photo.clicked.connect(self.capture_pair)
+        actions.addWidget(self.live_button)
+        actions.addWidget(self.take_photo)
+        form.addRow(actions)
         self.take_photo.setEnabled(False)
         self.depth_choices = [QCheckBox("左目深度"), QCheckBox("右目深度")]
+        eyes = QHBoxLayout()
+        form.addRow(eyes)
         for choice in self.depth_choices:
             choice.setChecked(True)
-            form.addRow(choice)
+            eyes.addWidget(choice)
             choice.toggled.connect(self.update_depth_views)
 
-        self.algorithm_choice = ScrollSafeComboBox()
-        self.algorithm_choice.addItem("Fast-FoundationStereo", "ffs")
-        self.algorithm_choice.addItem("OpenCV SGBM（本机 CPU）", "sgbm")
-        form.addRow("深度算法", self.algorithm_choice)
+        self.mode_choice = ScrollSafeComboBox()
+        self.mode_choice.addItem("Fast-FoundationStereo", "ffs")
+        self.mode_choice.addItem("OpenCV SGBM", "sgbm")
+        self.mode_choice.setSizeAdjustPolicy(
+            ScrollSafeComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        form.addRow("推理模式", self.mode_choice)
+        self.location_choice = ScrollSafeComboBox()
+        self.location_choice.addItem("本地", "local")
+        self.location_choice.addItem("服务器", "remote")
+        form.addRow("推理位置", self.location_choice)
         self.scale_choice = ScrollSafeComboBox()
         for label, value in [
-            ("0.333（1/3，速度优先）", 1 / 3),
-            ("0.5（半分辨率）", 0.5),
-            ("1（原分辨率，资源需求高）", 1.0),
+            ("1/3（快速）", 1 / 3),
+            ("1/2（均衡）", 0.5),
+            ("1（原图）", 1.0),
         ]:
             self.scale_choice.addItem(label, value)
-        self.backend_choice = ScrollSafeComboBox()
-        for label, value in [
-            ("auto（优先已验证 compile）", "auto"),
-            ("torch.compile", "compile"),
-            ("TensorRT", "tensorrt"),
-            ("普通 PyTorch", "torch"),
-        ]:
-            self.backend_choice.addItem(label, value)
-        import os
-
-        index = self.backend_choice.findData(os.environ.get("FFS_BACKEND", "auto").lower())
-        self.backend_choice.setCurrentIndex(max(0, index))
-        form.addRow("深度分辨率 scale", self.scale_choice)
-        form.addRow("推理后端", self.backend_choice)
-        self.location_choice = ScrollSafeComboBox()
-        self.location_choice.addItem("本机", "local")
-        self.location_choice.addItem("远程服务器（SSH 隧道）", "remote")
-        form.addRow("推理位置", self.location_choice)
+        form.addRow("深度倍率", self.scale_choice)
+        self.backends = {}
+        default = os.environ.get("FFS_BACKEND", "auto").lower()
+        for mode, label in (("local", "本机后端"), ("remote", "远程后端")):
+            picker = ScrollSafeComboBox()
+            for title, value in (
+                ("自动", "auto"), ("torch.compile", "compile"),
+                ("TensorRT", "tensorrt"), ("PyTorch", "torch"),
+            ):
+                picker.addItem(title, value)
+            picker.setCurrentIndex(max(0, picker.findData(default)))
+            picker.setToolTip("Fast-FoundationStereo · 自动选择该设备已验证的加速配置。")
+            self.backends[mode] = picker
+            form.addRow(label, picker)
         self.server_address = QLineEdit("http://127.0.0.1:8765")
         self.server_address.setPlaceholderText("http://127.0.0.1:本地转发端口")
-        form.addRow("推理服务地址", self.server_address)
+        form.addRow("服务地址", self.server_address)
         self.server_timeout = ScrollSafeSpinBox()
         self.server_timeout.setRange(5, 600)
         self.server_timeout.setValue(300)
         self.server_timeout.setSuffix(" 秒")
-        form.addRow("远程请求超时", self.server_timeout)
+        form.addRow("请求超时", self.server_timeout)
         self.connection_test = QPushButton("测试服务器连接")
         self.connection_test.clicked.connect(self.test_remote_connection)
         form.addRow(self.connection_test)
-        self.remote_hint = self.text_row(form)
-        self.remote_hint.setText(
-            "远程仅执行模型推理；相机、校正、深度和点云留在本机。请先建立 SSH 隧道；连接失败不会自动切回本机。首次编译可能需要增大超时。"
-        )
-        self.location_choice.currentIndexChanged.connect(self.update_remote_fields)
+        self.server_address.setMinimumWidth(0)
+        self.server_address.setToolTip("先建立 SSH 隧道，再填写本地转发地址。")
+        self.connection_test.setToolTip("测试服务连接，GPU 和模型在首次推理时检查。")
         self.server_address.textChanged.connect(self.depth_options_changed)
         self.server_timeout.valueChanged.connect(self.depth_options_changed)
-        self.update_remote_fields()
         self.near_choice, self.far_choice = ScrollSafeDoubleSpinBox(), ScrollSafeDoubleSpinBox()
         for control, value in ((self.near_choice, 0.3), (self.far_choice, 3.0)):
             control.setRange(0.1, 50.0)
@@ -101,26 +115,17 @@ class LivePage:
             control.setValue(value)
         form.addRow("最近距离", self.near_choice)
         form.addRow("最远距离", self.far_choice)
-        self.settings_hint = self.text_row(form)
-        self.settings_hint.setText(
-            "停止采集后修改。范围 0.10–50 m，仅为允许设置的边界，不代表相机在整个范围内可靠。TensorRT 需要匹配尺寸与视差的本机引擎；新配置编译可能较慢。"
-        )
-        for control in (self.scale_choice, self.backend_choice):
+        for control in (self.scale_choice, *self.backends.values()):
             control.currentIndexChanged.connect(self.depth_options_changed)
         for control in (self.near_choice, self.far_choice):
             control.valueChanged.connect(self.depth_options_changed)
 
+        self.saved_input = self.button(form, "载入已拍摄图对", self.load_saved_pair)
         self.live_stats = self.result_table(("采集指标", "数值"))
         form.addRow(self.live_stats)
-        self.timing_stats = self.result_table(("分项诊断", "耗时/数据量"))
+        self.timing_stats = self.result_table(("处理阶段", "耗时 / 数据量"))
         form.addRow(self.timing_stats)
-        timing_hint = self.text_row(form)
-        timing_hint.setText(
-            "耗时项存在包含关系，不能全部相加。余量不是纯网络耗时；旧版服务器部分项显示 —，需更新服务器代码并重启服务。"
-        )
         self.update_live_stats()
-        self.update_timing_stats({})
-        self.saved_input = self.button(form, "载入已拍摄图对", self.load_saved_pair)
         viewport = QWidget()
         grid = QGridLayout(viewport)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -149,35 +154,43 @@ class LivePage:
         self.live_timer.setInterval(33)
         self.live_timer.timeout.connect(self.refresh_live)
         self.raw_sample = None
-        self.algorithm_choice.currentIndexChanged.connect(self.algorithm_changed)
+        self.mode_choice.currentIndexChanged.connect(self.mode_changed)
+        self.location_choice.currentIndexChanged.connect(self.mode_changed)
+        self.refresh_mode_fields()
 
-    def algorithm_changed(self, *_):
-        self.refresh_remote_controls()
+    @property
+    def inference_mode(self):
+        if self.mode_choice.currentData() == "sgbm":
+            return "sgbm"
+        return self.location_choice.currentData()
+
+    @property
+    def mode_label(self):
+        algorithm = self.mode_choice.currentText()
+        if self.inference_mode == "sgbm":
+            return algorithm
+        return f"{algorithm} · {self.location_choice.currentText()}"
+
+    @property
+    def depth_scale(self):
+        return 1.0 if self.inference_mode == "sgbm" else self.scale_choice.currentData()
+
+    def mode_changed(self):
+        self.refresh_mode_fields()
         self.depth_options_changed()
+        for view in self.depth_views:
+            view.setText("等待深度结果")
+        self.status.setText(f"已选择{self.mode_label}")
+        self.status.setToolTip("")
 
-    def update_remote_fields(self, *_):
-        self.refresh_remote_controls()
-        if hasattr(self, "near_choice"):
-            self.depth_options_changed()
-
-    def refresh_remote_controls(self):
-        sgbm = self.algorithm_choice.currentData() == "sgbm"
-        remote = self.location_choice.currentData() == "remote"
-        scope = "服务器" if remote else "本机"
-        self.backend_choice.setToolTip(
-            f"此选项控制{scope}的模型执行方式；auto 的实际选择取决于该机器的验证记录和引擎。"
-        )
-        self.remote_hint.setText(
-            f"当前推理后端作用于{scope}。远程时相机、校正、深度和点云仍在本机；连接失败不会切回本机 GPU。"
-        )
-        for control in (self.server_address, self.server_timeout, self.connection_test):
-            control.setEnabled(remote and not sgbm and self.live is None)
-        self.backend_choice.setEnabled(not sgbm and self.live is None)
-        self.location_choice.setEnabled(not sgbm and self.live is None)
-        if sgbm:
-            self.remote_hint.setText(
-                "SGBM 始终使用本机 CPU，不使用模型权重或 SSH。分辨率和深度范围仍可设置；第 05 页复用最后有效帧，原始图重建沿用此算法。"
-            )
+    def refresh_mode_fields(self):
+        mode = self.inference_mode
+        for field in (self.location_choice, self.scale_choice):
+            self.live_form.setRowVisible(field, mode != "sgbm")
+        for key, picker in self.backends.items():
+            self.live_form.setRowVisible(picker, mode == key)
+        for field in (self.server_address, self.server_timeout, self.connection_test):
+            self.live_form.setRowVisible(field, mode == "remote")
 
     def test_remote_connection(self):
         address, timeout = self.server_address.text(), self.server_timeout.value()
@@ -199,21 +212,21 @@ class LivePage:
         if hasattr(self, "live_stats"):
             self.update_live_stats()
 
-    def apply_depth_options(self):
+    def apply_depth_options(self, model=None):
+        if self.scan_worker is not None:
+            raise RuntimeError("引导拍摄正在结束深度计算，请稍后重试。")
         near, far = self.depth_settings
         if not 100 <= near < far <= 50000:
             raise ValueError("深度范围无效：请满足 0.10 m ≤ 最近距离 < 最远距离 ≤ 50 m。")
-        scale = self.scale_choice.currentData()
-        sgbm = self.algorithm_choice.currentData() == "sgbm"
-        if self.model is not None:
-            size = tuple(round(v * scale) for v in self.model["size"])
-            working = core.depth_model(self.model, size)
+        scale = self.depth_scale
+        mode = self.inference_mode
+        if model is None:
+            model = self.model
+        if model is not None:
+            size = tuple(round(v * scale) for v in model["size"])
+            working = core.depth_model(model, size)
             search = disparity_limit(working["q"], near, size[0])
-            if (
-                self.backend_choice.currentData() == "tensorrt"
-                and not sgbm
-                and self.location_choice.currentData() == "local"
-            ):
+            if mode == "local" and self.backends[mode].currentData() == "tensorrt":
                 from ...acceleration import artifact_paths
                 from ...fast_stereo import ITERATIONS, model_paths
 
@@ -229,18 +242,18 @@ class LivePage:
                     raise ValueError(
                         "当前分辨率/最近距离没有匹配的 TensorRT 引擎，请重选 auto 或 compile，或先构建引擎。"
                     )
-        if sgbm:
+        if mode == "sgbm":
             get_engine().configure("auto", scale, algorithm="sgbm")
-        elif self.location_choice.currentData() == "remote":
+        elif mode == "remote":
             get_engine().configure(
-                self.backend_choice.currentData(),
+                self.backends[mode].currentData(),
                 scale,
                 location="remote",
                 address=self.server_address.text(),
                 timeout=self.server_timeout.value(),
             )
         else:
-            get_engine().configure(self.backend_choice.currentData(), scale)
+            get_engine().configure(self.backends[mode].currentData(), scale)
         return scale
 
     def inference_failed(self, message):
@@ -249,18 +262,18 @@ class LivePage:
             for word in ("out of memory", "显存不足", "cuda_error_out_of_memory")
         ):
             self.status.setToolTip(message)
-            remote = self.location_choice.currentData() == "remote"
-            sgbm = self.algorithm_choice.currentData() == "sgbm"
+            remote = self.inference_mode == "remote"
+            sgbm = self.inference_mode == "sgbm"
             origin = (
                 "本机 CPU"
-                if self.algorithm_choice.currentData() == "sgbm"
+                if sgbm
                 else ("服务器 GPU" if remote else "本机 GPU")
             )
             detail = "请检查服务器所选显卡的空闲显存。" if remote else ""
             message = (
-                f"{origin} 内存不足，请减小 scale 后重新打开摄像头。"
+                f"{origin} 内存不足，请释放内存后重新打开摄像头。"
                 if sgbm
-                else f"{origin} 显存不足，推理进程已释放。{detail}请减小 scale 或增大最近距离，然后重新打开摄像头。"
+                else f"{origin} 显存不足，推理进程已释放。{detail}请降低深度倍率或增大最近距离，然后重新打开摄像头。"
             )
             self.status.setText(message)
             capacity = "内存" if sgbm else "显存"
@@ -279,45 +292,53 @@ class LivePage:
         if result is not None:
             timing = timing or {}
             fps = timing.get("fps", self.live.fps)
-            self.live_stats.item(3, 1).setText(f"{fps:.2f} FPS" if fps else "—")
-            self.live_stats.item(4, 1).setText(f"{result[3].mean():.1%}")
-            self.live_stats.item(5, 1).setText(
+            self.live_stats.item(4, 1).setText(f"{fps:.2f} FPS" if fps else "—")
+            self.live_stats.item(5, 1).setText(f"{result[3].mean():.1%}")
+            self.live_stats.item(6, 1).setText(
                 f"{timing.get('processing_ms', self.live.processing_ms):.0f} ms"
             )
-            self.live_stats.item(6, 1).setText(
+            self.live_stats.item(7, 1).setText(
                 f"{timing.get('display_latency_ms', self.live.latency_ms):.0f} ms"
             )
             info = timing.get("info", get_engine().last_info)
-            prefix = "远程 · " if info.get("location") == "remote" else ""
-            self.live_stats.item(7, 1).setText(prefix + info.get("backend", "—"))
-            self.live_stats.item(7, 1).setToolTip(
-                f"实际设备：{info.get('gpu', '未知；可更新服务器获取设备信息')}"
-            )
-            location = "服务器" if info.get("location") == "remote" else "本机"
-            self.live_stats.item(8, 1).setText(f"{location} · {info.get('gpu', '未知设备')}")
+            if self.inference_mode == "sgbm":
+                values = (info.get("num_disparities"), info.get("consistency_px"))
+                for row, value in enumerate(values, 8):
+                    text = f"{value:g} px" if value is not None else "—"
+                    self.live_stats.item(row, 1).setText(text)
+            else:
+                for row, key in enumerate(("backend", "gpu"), 8):
+                    text = info.get(key) or "—"
+                    self.live_stats.item(row, 1).setText(text)
+                    self.live_stats.item(row, 1).setToolTip(text)
             return
+        self.update_timing_stats({})
+        mode = self.inference_mode
+        labels = {
+            "sgbm": ("视差搜索范围", "一致性阈值"),
+            "local": ("本机后端", "本机显卡"),
+            "remote": ("服务器后端", "服务器显卡"),
+        }
         model = self.model
         near, far = self.depth_settings
+        capture_size = depth_size = "—"
+        if model:
+            width, height = model["size"]
+            capture_size = f"{width}×{height}"
+            scale = self.depth_scale
+            depth_size = f"{round(width * scale)}×{round(height * scale)}"
         self.fill_results(
             self.live_stats,
             [
-                (
-                    "采集/深度分辨率",
-                    (
-                        f"{model['size'][0]}×{model['size'][1]} / "
-                        f"{round(model['size'][0] * self.scale_choice.currentData())}×{round(model['size'][1] * self.scale_choice.currentData())}"
-                    )
-                    if model
-                    else "—",
-                ),
+                ("采集分辨率", capture_size),
+                ("深度分辨率", depth_size),
                 ("基线", f"{np.linalg.norm(model['t']):.1f} mm" if model else "—"),
                 ("深度范围", f"{near / 1000:g} – {far / 1000:g} m"),
                 ("深度帧率", "—"),
                 ("有效像素", "—"),
                 ("后台处理合计", "—"),
                 ("结果提交延迟", "—"),
-                ("推理后端", "—"),
-                ("实际推理设备", "—"),
+                *((label, "—") for label in labels[mode]),
             ],
         )
 
@@ -325,6 +346,7 @@ class LivePage:
         info = timing.get("info", {})
         remote = info.get("remote_timing", {})
         server = info.get("server_timing", {})
+        mode = self.inference_mode
         entries = [
             (
                 "本地校正/缩放",
@@ -332,50 +354,61 @@ class LivePage:
                 "完整左右图校正与缩放，不含传感器曝光。",
             ),
             (
-                "推理调用合计",
+                "立体匹配" if mode == "sgbm" else "推理调用合计",
                 timing.get("inference_call_ms"),
-                "包含本机进程通信，或远程打包、HTTP 往返与解包。",
+                "从提交左右图到收到视差的总耗时。",
             ),
-            (
-                "本地请求打包",
-                remote.get("pack_ms"),
-                "远程请求无损数组序列化，包含在推理调用合计内。",
-            ),
-            (
-                "HTTP 完整往返",
-                remote.get("http_ms"),
-                "上传、服务端处理、下载与 HTTP/SSH 开销，不能视为纯网络时间。",
-            ),
-            (
-                "服务端处理合计",
-                remote.get("server_total_ms"),
-                "从收齐请求体到打包完响应；包含下面的服务端计算、IPC 和序列化，不含响应发送。",
-            ),
-            (
-                "服务端推理调用",
-                server.get("compute_ms"),
-                "服务器进程启动、模型加载、推理和进程通信；首次可能显著增加。",
-            ),
-            (
-                "模型 GPU 段",
-                info.get("model_gpu_ms"),
-                "CUDA Event 测量模型调用区间；首次编译和 CPU 提交等待会影响数值，并非官方相同口径。",
-            ),
-            (
-                "模型加载/初始化",
-                info.get("model_load_ms"),
-                "推理进程内模型加载与初始化，包含在推理调用合计内。",
-            ),
-            (
-                "传输/协议余量估算",
-                remote.get("transport_residual_ms"),
-                "HTTP 往返减服务端处理合计；仍包含协议、代理和调度，不能当作纯 SSH 传输时间。",
-            ),
-            (
-                "本地响应解包",
-                remote.get("unpack_ms"),
-                "接收后的数组解码与校验，包含在推理调用合计内。",
-            ),
+        ]
+        if mode == "remote":
+            entries.extend([
+                (
+                    "本地请求打包",
+                    remote.get("pack_ms"),
+                    "远程请求无损数组序列化，包含在推理调用合计内。",
+                ),
+                (
+                    "HTTP 完整往返",
+                    remote.get("http_ms"),
+                    "上传、服务端处理、下载与 HTTP/SSH 开销，不能视为纯网络时间。",
+                ),
+                (
+                    "服务端处理合计",
+                    remote.get("server_total_ms"),
+                    "从收齐请求体到打包完响应；包含下面的服务端计算、IPC 和序列化，不含响应发送。",
+                ),
+                (
+                    "服务端推理调用",
+                    server.get("compute_ms"),
+                    "服务器进程启动、模型加载、推理和进程通信；首次可能显著增加。",
+                ),
+            ])
+        if mode != "sgbm":
+            entries.extend([
+                (
+                    "模型 GPU 段",
+                    info.get("model_gpu_ms"),
+                    "CUDA Event 测量模型调用区间；首次编译和 CPU 提交等待会影响数值，并非官方相同口径。",
+                ),
+                (
+                    "模型加载/初始化",
+                    info.get("model_load_ms"),
+                    "推理进程内模型加载与初始化，包含在推理调用合计内。",
+                ),
+            ])
+        if mode == "remote":
+            entries.extend([
+                (
+                    "传输/协议余量估算",
+                    remote.get("transport_residual_ms"),
+                    "HTTP 往返减服务端处理合计；仍包含协议、代理和调度，不能当作纯 SSH 传输时间。",
+                ),
+                (
+                    "本地响应解包",
+                    remote.get("unpack_ms"),
+                    "接收后的数组解码与校验，包含在推理调用合计内。",
+                ),
+            ])
+        entries.extend([
             (
                 "本地深度/重投影",
                 timing.get("postprocess_ms"),
@@ -387,16 +420,18 @@ class LivePage:
                 timing.get("ui_submit_ms"),
                 "本轮图像转换、表格更新和设置预览；不包含操作系统实际绘屏。",
             ),
-        ]
+        ])
+        self.timing_stats.horizontalHeaderItem(1).setText("耗时 / 数据量" if mode == "remote" else "耗时")
         rows = [
             (name, f"{value:.1f} ms" if value is not None else "—") for name, value, _ in entries
         ]
-        payload = (
-            f"{remote['request_bytes'] / 1e6:.2f} / {remote['response_bytes'] / 1e6:.2f} MB"
-            if "request_bytes" in remote
-            else "—"
-        )
-        rows.append(("请求/响应负载", payload))
+        if mode == "remote":
+            payload = (
+                f"{remote['request_bytes'] / 1e6:.2f} / {remote['response_bytes'] / 1e6:.2f} MB"
+                if "request_bytes" in remote and "response_bytes" in remote
+                else "—"
+            )
+            rows.append(("请求/响应负载", payload))
         self.fill_results(self.timing_stats, rows)
         for row, (_, _, hint) in enumerate(entries):
             for col in (0, 1):
@@ -481,12 +516,12 @@ class LivePage:
             engine=get_engine(),
         )
         for control in (
-            self.algorithm_choice,
+            self.mode_choice,
+            self.location_choice,
             self.scale_choice,
-            self.backend_choice,
+            *self.backends.values(),
             self.near_choice,
             self.far_choice,
-            self.location_choice,
             self.server_address,
             self.server_timeout,
             self.connection_test,
@@ -511,7 +546,7 @@ class LivePage:
         self.live.finished.connect(self.live_finished)
         self.sync_workflow()
         self.live_button.setText("停止采集")
-        self.status.setText("等待摄像头与深度，首次加载或编译可能较慢。")
+        self.status.setText(f"等待摄像头画面 · {self.mode_label}")
         self.live_timer.start()
         self.live.start()
         self.native_camera.start()
@@ -562,7 +597,7 @@ class LivePage:
         self.update_live_stats(latest[1], timing)
         timing["ui_submit_ms"] = (monotonic() - refresh_started) * 1000
         timing["display_latency_ms"] = (monotonic() - timing["source_timestamp"]) * 1000
-        self.live_stats.item(6, 1).setText(f"{timing['display_latency_ms']:.0f} ms")
+        self.live_stats.item(7, 1).setText(f"{timing['display_latency_ms']:.0f} ms")
         self.update_timing_stats(timing)
         if self.live.isRunning():
             self.status.setText(f"深度 {self.live.fps:.2f} FPS，有效像素 {latest[1][3].mean():.1%}")
@@ -591,14 +626,15 @@ class LivePage:
         self.live_button.setEnabled(True)
         self.take_photo.setEnabled(False)
         for control in (
-            self.algorithm_choice,
+            self.mode_choice,
+            self.location_choice,
             self.scale_choice,
-            self.backend_choice,
+            *self.backends.values(),
             self.near_choice,
             self.far_choice,
-            self.location_choice,
         ):
             control.setEnabled(True)
-        self.refresh_remote_controls()
+        for control in (self.server_address, self.server_timeout, self.connection_test):
+            control.setEnabled(True)
         if self.status.text().startswith(("深度 ", "等待摄像头")):
             self.status.setText("采集已停止。")
