@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
     QGridLayout,
-    QHBoxLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -82,8 +82,10 @@ class LivePage:
         for mode, label in (("local", "本机后端"), ("remote", "远程后端")):
             picker = ScrollSafeComboBox()
             for title, value in (
-                ("自动", "auto"), ("torch.compile", "compile"),
-                ("TensorRT", "tensorrt"), ("PyTorch", "torch"),
+                ("自动", "auto"),
+                ("torch.compile", "compile"),
+                ("TensorRT", "tensorrt"),
+                ("PyTorch", "torch"),
             ):
                 picker.addItem(title, value)
             picker.setCurrentIndex(max(0, picker.findData(default)))
@@ -173,7 +175,7 @@ class LivePage:
 
     @property
     def depth_scale(self):
-        return 1.0 if self.inference_mode == "sgbm" else self.scale_choice.currentData()
+        return self.scale_choice.currentData()
 
     def mode_changed(self):
         self.refresh_mode_fields()
@@ -185,8 +187,8 @@ class LivePage:
 
     def refresh_mode_fields(self):
         mode = self.inference_mode
-        for field in (self.location_choice, self.scale_choice):
-            self.live_form.setRowVisible(field, mode != "sgbm")
+        self.live_form.setRowVisible(self.scale_choice, True)
+        self.live_form.setRowVisible(self.location_choice, mode != "sgbm")
         for key, picker in self.backends.items():
             self.live_form.setRowVisible(picker, mode == key)
         for field in (self.server_address, self.server_timeout, self.connection_test):
@@ -257,6 +259,14 @@ class LivePage:
         return scale
 
     def inference_failed(self, message):
+        if "x:torch.size" in message.lower() and "pe:torch.size" in message.lower():
+            self.status.setToolTip(message)
+            origin = "服务器" if self.inference_mode == "remote" else "本机"
+            self.status.setText(
+                f"FFS 视差位置编码容量不足；请更新{origin}的 stereo/fast_stereo.py 并重启推理。"
+                "临时可增大最近距离或降低深度倍率；这不是视频文件大小错误。"
+            )
+            return
         if any(
             word in message.lower()
             for word in ("out of memory", "显存不足", "cuda_error_out_of_memory")
@@ -264,11 +274,7 @@ class LivePage:
             self.status.setToolTip(message)
             remote = self.inference_mode == "remote"
             sgbm = self.inference_mode == "sgbm"
-            origin = (
-                "本机 CPU"
-                if sgbm
-                else ("服务器 GPU" if remote else "本机 GPU")
-            )
+            origin = "本机 CPU" if sgbm else ("服务器 GPU" if remote else "本机 GPU")
             detail = "请检查服务器所选显卡的空闲显存。" if remote else ""
             message = (
                 f"{origin} 内存不足，请释放内存后重新打开摄像头。"
@@ -360,68 +366,78 @@ class LivePage:
             ),
         ]
         if mode == "remote":
-            entries.extend([
-                (
-                    "本地请求打包",
-                    remote.get("pack_ms"),
-                    "远程请求无损数组序列化，包含在推理调用合计内。",
-                ),
-                (
-                    "HTTP 完整往返",
-                    remote.get("http_ms"),
-                    "上传、服务端处理、下载与 HTTP/SSH 开销，不能视为纯网络时间。",
-                ),
-                (
-                    "服务端处理合计",
-                    remote.get("server_total_ms"),
-                    "从收齐请求体到打包完响应；包含下面的服务端计算、IPC 和序列化，不含响应发送。",
-                ),
-                (
-                    "服务端推理调用",
-                    server.get("compute_ms"),
-                    "服务器进程启动、模型加载、推理和进程通信；首次可能显著增加。",
-                ),
-            ])
+            entries.extend(
+                [
+                    (
+                        "本地请求打包",
+                        remote.get("pack_ms"),
+                        "远程请求无损数组序列化，包含在推理调用合计内。",
+                    ),
+                    (
+                        "HTTP 完整往返",
+                        remote.get("http_ms"),
+                        "上传、服务端处理、下载与 HTTP/SSH 开销，不能视为纯网络时间。",
+                    ),
+                    (
+                        "服务端处理合计",
+                        remote.get("server_total_ms"),
+                        "从收齐请求体到打包完响应；包含下面的服务端计算、IPC 和序列化，不含响应发送。",
+                    ),
+                    (
+                        "服务端推理调用",
+                        server.get("compute_ms"),
+                        "服务器进程启动、模型加载、推理和进程通信；首次可能显著增加。",
+                    ),
+                ]
+            )
         if mode != "sgbm":
-            entries.extend([
-                (
-                    "模型 GPU 段",
-                    info.get("model_gpu_ms"),
-                    "CUDA Event 测量模型调用区间；首次编译和 CPU 提交等待会影响数值，并非官方相同口径。",
-                ),
-                (
-                    "模型加载/初始化",
-                    info.get("model_load_ms"),
-                    "推理进程内模型加载与初始化，包含在推理调用合计内。",
-                ),
-            ])
+            entries.extend(
+                [
+                    (
+                        "模型 GPU 段",
+                        info.get("model_gpu_ms"),
+                        "CUDA Event 测量模型调用区间；首次编译和 CPU 提交等待会影响数值，并非官方相同口径。",
+                    ),
+                    (
+                        "模型加载/初始化",
+                        info.get("model_load_ms"),
+                        "推理进程内模型加载与初始化，包含在推理调用合计内。",
+                    ),
+                ]
+            )
         if mode == "remote":
-            entries.extend([
+            entries.extend(
+                [
+                    (
+                        "传输/协议余量估算",
+                        remote.get("transport_residual_ms"),
+                        "HTTP 往返减服务端处理合计；仍包含协议、代理和调度，不能当作纯 SSH 传输时间。",
+                    ),
+                    (
+                        "本地响应解包",
+                        remote.get("unpack_ms"),
+                        "接收后的数组解码与校验，包含在推理调用合计内。",
+                    ),
+                ]
+            )
+        entries.extend(
+            [
                 (
-                    "传输/协议余量估算",
-                    remote.get("transport_residual_ms"),
-                    "HTTP 往返减服务端处理合计；仍包含协议、代理和调度，不能当作纯 SSH 传输时间。",
+                    "本地深度/重投影",
+                    timing.get("postprocess_ms"),
+                    "视差转三维、有效点筛选、深度着色及右目投影。",
                 ),
+                ("等待 Qt 提交", timing.get("ui_wait_ms"), "后台完成到 Qt 开始处理该结果的等待。"),
                 (
-                    "本地响应解包",
-                    remote.get("unpack_ms"),
-                    "接收后的数组解码与校验，包含在推理调用合计内。",
+                    "本轮 Qt 预览提交",
+                    timing.get("ui_submit_ms"),
+                    "本轮图像转换、表格更新和设置预览；不包含操作系统实际绘屏。",
                 ),
-            ])
-        entries.extend([
-            (
-                "本地深度/重投影",
-                timing.get("postprocess_ms"),
-                "视差转三维、有效点筛选、深度着色及右目投影。",
-            ),
-            ("等待 Qt 提交", timing.get("ui_wait_ms"), "后台完成到 Qt 开始处理该结果的等待。"),
-            (
-                "本轮 Qt 预览提交",
-                timing.get("ui_submit_ms"),
-                "本轮图像转换、表格更新和设置预览；不包含操作系统实际绘屏。",
-            ),
-        ])
-        self.timing_stats.horizontalHeaderItem(1).setText("耗时 / 数据量" if mode == "remote" else "耗时")
+            ]
+        )
+        self.timing_stats.horizontalHeaderItem(1).setText(
+            "耗时 / 数据量" if mode == "remote" else "耗时"
+        )
         rows = [
             (name, f"{value:.1f} ms" if value is not None else "—") for name, value, _ in entries
         ]

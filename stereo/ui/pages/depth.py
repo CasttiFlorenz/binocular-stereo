@@ -27,14 +27,18 @@ class DepthPage:
         form, workspace = self.page("深度与点云")
         self.cloud_input_dir = None
         self.add_cloud_action(
-            form, "从原始左右图重建", self.choose_cloud_pair,
+            form,
+            "从原始左右图重建",
+            self.choose_cloud_pair,
             "选择原始图对所在的文件夹。",
             "1. 在第 04 步选择推理模式和深度范围。\n\n"
             "2. 回到第 05 步，选择包含 left.png 和 right.png 的原始图对目录，点击“输出三维点云”。图像须与标定分辨率一致，且未经校正。\n\n"
             "3. 在右侧查看点云。程序会将点云和深度图保存至 reconstructions 下的新文件夹。",
         )
         self.add_cloud_action(
-            form, "打开已有点云", self.open_existing_cloud,
+            form,
+            "打开已有点云",
+            self.open_existing_cloud,
             "选择 PLY 文件，直接查看已生成的点云。",
             "1. 选择已有的 PLY 文件，例如重建结果文件夹中的 cloud_m.ply。程序将直接加载点云，无需重新计算深度。\n\n"
             "2. 若同一文件夹中包含 calibration.npz，程序会恢复相机视角。若包含 depth.png，左侧会显示对应的深度图。",
@@ -159,11 +163,7 @@ class DepthPage:
             return
         near, far = self.depth_settings
         try:
-            scale = (
-                self.apply_depth_options()
-                if captured is not None
-                else self.depth_scale
-            )
+            scale = self.apply_depth_options() if captured is not None else self.depth_scale
         except (ValueError, RuntimeError) as error:
             self.inference_failed(str(error))
             return

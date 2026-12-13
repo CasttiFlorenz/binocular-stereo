@@ -63,6 +63,32 @@ def disparity_limit(q, near, width):
     return search
 
 
+def prepare_disparity_embeddings(network, search):
+    """扩展视差轴的固定正弦编码，保留权重内已有前缀，不插值或修改学习参数。"""
+    import torch
+
+    required = math.ceil(search / 16)
+    for module in network.modules():
+        if type(module).__name__ != "CostVolumeDisparityAttention":
+            continue
+        embedding = module.pos_embed0
+        original = embedding.pe
+        if original.shape[1] >= required:
+            continue
+        channels = original.shape[2]
+        position = torch.arange(required, dtype=torch.float32, device=original.device)[:, None]
+        frequency = (
+            torch.arange(0, channels, 2, dtype=torch.float32, device=original.device)
+            * (-math.log(10000.0) / channels)
+        ).exp()[None]
+        table = torch.zeros((1, required, channels), device=original.device, dtype=torch.float32)
+        table[0, :, 0::2] = torch.sin(position * frequency)
+        table[0, :, 1::2] = torch.cos(position * frequency[:, : channels // 2])
+        table = table.to(original.dtype)
+        table[:, : original.shape[1]] = original
+        embedding.pe = table
+
+
 class FastStereoEngine:
     def __init__(self):
         self.network = None
@@ -135,6 +161,7 @@ class FastStereoEngine:
         if not isinstance(network, torch.nn.Module):
             raise ValueError("请选择官方 model_best_bp2_serialize.pth 完整模型权重。")
         network.args.valid_iters = ITERATIONS
+        prepare_disparity_embeddings(network, signature[2])
         self.network = network.cuda().eval()
         if compiling:
             try:
@@ -166,6 +193,7 @@ class FastStereoEngine:
             import torch
 
             self.network.args.max_disp = search
+            prepare_disparity_embeddings(self.network, search)
             start = perf_counter()
             try:
                 tensors = [

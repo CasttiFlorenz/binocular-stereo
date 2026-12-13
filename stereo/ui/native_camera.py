@@ -25,6 +25,7 @@ def stereo_device(devices):
 
 class NativeCamera(QObject):
     failed = Signal(str)
+    frame_ready = Signal(object, float)
 
     def __init__(self, device, size, parent=None):
         super().__init__(parent)
@@ -77,6 +78,7 @@ class NativeCamera(QObject):
         pixels = np.frombuffer(image.constBits(), np.uint8).reshape(height, image.bytesPerLine())
         bgr = pixels[:, : width * 3].reshape(height, width, 3).copy()
         self.latest = bgr, timestamp
+        self.frame_ready.emit(bgr, timestamp)
         try:
             self.frames.put_nowait((bgr, timestamp))
         except Full:

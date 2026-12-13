@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -283,6 +283,13 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
 
     def closeEvent(self, event):
         self.stop_scan_camera()
+        if self.scan_quality_task is not None or (
+            self.recorder is not None and self.recorder.thread.is_alive()
+        ):
+            QTimer.singleShot(200, self.close)
+            self.status.setText("正在保存关键帧或视频，请稍候…")
+            event.ignore()
+            return
         if self.scan_worker is not None:
             self.scan_worker.finished.connect(self.close)
             self.status.setText("正在结束深度预览…")

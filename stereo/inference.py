@@ -28,6 +28,7 @@ class InferenceRouter:
         if location not in ("local", "remote"):
             raise ValueError("推理位置必须为本机或远程服务器。")
         self.engine.close()
+        self.algorithm = algorithm
         if algorithm == "sgbm":
             if location != "local":
                 raise ValueError("SGBM 使用本机 CPU；远程服务仅支持 Fast-FoundationStereo。")
