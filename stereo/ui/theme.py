@@ -46,6 +46,11 @@ QPushButton#primary:hover { background: #4c5ca3; }
 QPushButton#primary:pressed { background: #323d74; }
 QPushButton:disabled, #stage QComboBox:disabled { color: #95a8bd; background: #1b2c40; border-color: #31475d; }
 QPushButton:disabled, QPushButton#primary:disabled { background: #f1f1f4; color: #838591; border-color: #e6e6eb; }
+#rebuildOptions QLabel:disabled { color: #858998; }
+#rebuildOptions QComboBox:disabled, #rebuildOptions QLineEdit:disabled,
+#rebuildOptions QAbstractSpinBox:disabled {
+ background: #f3f4f7; color: #828796; border-color: #e2e4ea;
+}
 QPushButton:focus, QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #6979cf; }
 QComboBox QAbstractItemView { background: white; color: #272832; selection-background-color: #394686; selection-color: white; }
 QTableWidget, #pairs { background: white; alternate-background-color: #f8f8fa; border: 1px solid #e6e6ec;

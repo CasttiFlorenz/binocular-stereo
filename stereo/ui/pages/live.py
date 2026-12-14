@@ -1,6 +1,5 @@
 """采集双目画面，配置推理参数并显示连续深度结果。"""
 
-import os
 from time import monotonic
 
 import cv2 as cv
@@ -13,7 +12,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -21,19 +19,17 @@ from PySide6.QtWidgets import (
 )
 
 from ... import core
-from ...fast_stereo import disparity_limit
 from ...images import save_capture
 from ...inference import get_engine
-from ...remote import RemoteEngine
+from ..depth_options import DepthOptions
 from ..native_camera import open_stereo_module
-from ..widgets import ImagePreview, ScrollSafeComboBox, ScrollSafeDoubleSpinBox, ScrollSafeSpinBox
+from ..widgets import ImagePreview
 from ..workers import Live
 
 
 class LivePage:
     def build_live_page(self):
         form, workspace = self.page("拍照与实时深度")
-        self.live_form = form
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
@@ -58,68 +54,12 @@ class LivePage:
             eyes.addWidget(choice)
             choice.toggled.connect(self.update_depth_views)
 
-        self.mode_choice = ScrollSafeComboBox()
-        self.mode_choice.addItem("Fast-FoundationStereo", "ffs")
-        self.mode_choice.addItem("OpenCV SGBM", "sgbm")
-        self.mode_choice.setSizeAdjustPolicy(
-            ScrollSafeComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        form.addRow("推理模式", self.mode_choice)
-        self.location_choice = ScrollSafeComboBox()
-        self.location_choice.addItem("本地", "local")
-        self.location_choice.addItem("服务器", "remote")
-        form.addRow("推理位置", self.location_choice)
-        self.scale_choice = ScrollSafeComboBox()
-        for label, value in [
-            ("1/3（快速）", 1 / 3),
-            ("1/2（均衡）", 0.5),
-            ("1（原图）", 1.0),
-        ]:
-            self.scale_choice.addItem(label, value)
-        form.addRow("深度倍率", self.scale_choice)
-        self.backends = {}
-        default = os.environ.get("FFS_BACKEND", "auto").lower()
-        for mode, label in (("local", "本机后端"), ("remote", "远程后端")):
-            picker = ScrollSafeComboBox()
-            for title, value in (
-                ("自动", "auto"),
-                ("torch.compile", "compile"),
-                ("TensorRT", "tensorrt"),
-                ("PyTorch", "torch"),
-            ):
-                picker.addItem(title, value)
-            picker.setCurrentIndex(max(0, picker.findData(default)))
-            picker.setToolTip("Fast-FoundationStereo · 自动选择该设备已验证的加速配置。")
-            self.backends[mode] = picker
-            form.addRow(label, picker)
-        self.server_address = QLineEdit("http://127.0.0.1:8765")
-        self.server_address.setPlaceholderText("http://127.0.0.1:本地转发端口")
-        form.addRow("服务地址", self.server_address)
-        self.server_timeout = ScrollSafeSpinBox()
-        self.server_timeout.setRange(5, 600)
-        self.server_timeout.setValue(300)
-        self.server_timeout.setSuffix(" 秒")
-        form.addRow("请求超时", self.server_timeout)
-        self.connection_test = QPushButton("测试服务器连接")
-        self.connection_test.clicked.connect(self.test_remote_connection)
-        form.addRow(self.connection_test)
-        self.server_address.setMinimumWidth(0)
-        self.server_address.setToolTip("先建立 SSH 隧道，再填写本地转发地址。")
-        self.connection_test.setToolTip("测试服务连接，GPU 和模型在首次推理时检查。")
-        self.server_address.textChanged.connect(self.depth_options_changed)
-        self.server_timeout.valueChanged.connect(self.depth_options_changed)
-        self.near_choice, self.far_choice = ScrollSafeDoubleSpinBox(), ScrollSafeDoubleSpinBox()
-        for control, value in ((self.near_choice, 0.3), (self.far_choice, 3.0)):
-            control.setRange(0.1, 50.0)
-            control.setDecimals(2)
-            control.setSingleStep(0.1)
-            control.setSuffix(" m")
-            control.setValue(value)
-        form.addRow("最近距离", self.near_choice)
-        form.addRow("最远距离", self.far_choice)
-        for control in (self.scale_choice, *self.backends.values()):
+        self.live_options = DepthOptions(self, form)
+        self.live_options.server_address.textChanged.connect(self.depth_options_changed)
+        self.live_options.server_timeout.valueChanged.connect(self.depth_options_changed)
+        for control in (self.live_options.scale_choice, *self.live_options.backends.values()):
             control.currentIndexChanged.connect(self.depth_options_changed)
-        for control in (self.near_choice, self.far_choice):
+        for control in (self.live_options.near_choice, self.live_options.far_choice):
             control.valueChanged.connect(self.depth_options_changed)
 
         self.saved_input = self.button(form, "载入已拍摄图对", self.load_saved_pair)
@@ -156,56 +96,29 @@ class LivePage:
         self.live_timer.setInterval(33)
         self.live_timer.timeout.connect(self.refresh_live)
         self.raw_sample = None
-        self.mode_choice.currentIndexChanged.connect(self.mode_changed)
-        self.location_choice.currentIndexChanged.connect(self.mode_changed)
-        self.refresh_mode_fields()
-
-    @property
-    def inference_mode(self):
-        if self.mode_choice.currentData() == "sgbm":
-            return "sgbm"
-        return self.location_choice.currentData()
-
-    @property
-    def mode_label(self):
-        algorithm = self.mode_choice.currentText()
-        if self.inference_mode == "sgbm":
-            return algorithm
-        return f"{algorithm} · {self.location_choice.currentText()}"
+        self.live_options.mode_choice.currentIndexChanged.connect(self.mode_changed)
+        self.live_options.location_choice.currentIndexChanged.connect(self.mode_changed)
 
     @property
     def depth_scale(self):
-        return self.scale_choice.currentData()
+        return self.live_options.depth_scale
+
+    @property
+    def mode_label(self):
+        return self.live_options.mode_label
+
+    def apply_depth_options(self, model=None):
+        return self.live_options.configure(self.model if model is None else model)
 
     def mode_changed(self):
-        self.refresh_mode_fields()
         self.depth_options_changed()
         for view in self.depth_views:
             view.setText("等待深度结果")
         self.status.setText(f"已选择{self.mode_label}")
         self.status.setToolTip("")
 
-    def refresh_mode_fields(self):
-        mode = self.inference_mode
-        self.live_form.setRowVisible(self.scale_choice, True)
-        self.live_form.setRowVisible(self.location_choice, mode != "sgbm")
-        for key, picker in self.backends.items():
-            self.live_form.setRowVisible(picker, mode == key)
-        for field in (self.server_address, self.server_timeout, self.connection_test):
-            self.live_form.setRowVisible(field, mode == "remote")
-
-    def test_remote_connection(self):
-        address, timeout = self.server_address.text(), self.server_timeout.value()
-
-        def done(result):
-            self.status.setText(
-                "服务器连接正常（协议 1）；尚未验证 GPU 与模型，打开采集后以实际推理结果为准。"
-            )
-
-        self.run(lambda: RemoteEngine(address, timeout).health(), done)
-
     def depth_options_changed(self, *_):
-        self.depth_settings = (self.near_choice.value() * 1000, self.far_choice.value() * 1000)
+        self.depth_settings = self.live_options.limits
         self.output = None
         self.valid_pair = None
         if hasattr(self, "cloud_input_label"):
@@ -214,54 +127,11 @@ class LivePage:
         if hasattr(self, "live_stats"):
             self.update_live_stats()
 
-    def apply_depth_options(self, model=None):
-        if self.scan_worker is not None:
-            raise RuntimeError("引导拍摄正在结束深度计算，请稍后重试。")
-        near, far = self.depth_settings
-        if not 100 <= near < far <= 50000:
-            raise ValueError("深度范围无效：请满足 0.10 m ≤ 最近距离 < 最远距离 ≤ 50 m。")
-        scale = self.depth_scale
-        mode = self.inference_mode
-        if model is None:
-            model = self.model
-        if model is not None:
-            size = tuple(round(v * scale) for v in model["size"])
-            working = core.depth_model(model, size)
-            search = disparity_limit(working["q"], near, size[0])
-            if mode == "local" and self.backends[mode].currentData() == "tensorrt":
-                from ...acceleration import artifact_paths
-                from ...fast_stereo import ITERATIONS, model_paths
-
-                _, weights = model_paths()
-                plan, meta = artifact_paths(
-                    weights,
-                    (size[0] + 31) // 32 * 32,
-                    (size[1] + 31) // 32 * 32,
-                    search,
-                    ITERATIONS,
-                )
-                if not plan.is_file() or not meta.is_file():
-                    raise ValueError(
-                        "当前分辨率/最近距离没有匹配的 TensorRT 引擎，请重选 auto 或 compile，或先构建引擎。"
-                    )
-        if mode == "sgbm":
-            get_engine().configure("auto", scale, algorithm="sgbm")
-        elif mode == "remote":
-            get_engine().configure(
-                self.backends[mode].currentData(),
-                scale,
-                location="remote",
-                address=self.server_address.text(),
-                timeout=self.server_timeout.value(),
-            )
-        else:
-            get_engine().configure(self.backends[mode].currentData(), scale)
-        return scale
-
     def inference_failed(self, message):
+        options = self.rebuild_options if self.tabs.currentIndex() == self.scan_tab + 1 else self.live_options
         if "x:torch.size" in message.lower() and "pe:torch.size" in message.lower():
             self.status.setToolTip(message)
-            origin = "服务器" if self.inference_mode == "remote" else "本机"
+            origin = "服务器" if options.inference_mode == "remote" else "本机"
             self.status.setText(
                 f"FFS 视差位置编码容量不足；请更新{origin}的 stereo/fast_stereo.py 并重启推理。"
                 "临时可增大最近距离或降低深度倍率；这不是视频文件大小错误。"
@@ -272,8 +142,8 @@ class LivePage:
             for word in ("out of memory", "显存不足", "cuda_error_out_of_memory")
         ):
             self.status.setToolTip(message)
-            remote = self.inference_mode == "remote"
-            sgbm = self.inference_mode == "sgbm"
+            remote = options.inference_mode == "remote"
+            sgbm = options.inference_mode == "sgbm"
             origin = "本机 CPU" if sgbm else ("服务器 GPU" if remote else "本机 GPU")
             detail = "请检查服务器所选显卡的空闲显存。" if remote else ""
             message = (
@@ -307,7 +177,7 @@ class LivePage:
                 f"{timing.get('display_latency_ms', self.live.latency_ms):.0f} ms"
             )
             info = timing.get("info", get_engine().last_info)
-            if self.inference_mode == "sgbm":
+            if self.live_options.inference_mode == "sgbm":
                 values = (info.get("num_disparities"), info.get("consistency_px"))
                 for row, value in enumerate(values, 8):
                     text = f"{value:g} px" if value is not None else "—"
@@ -319,7 +189,7 @@ class LivePage:
                     self.live_stats.item(row, 1).setToolTip(text)
             return
         self.update_timing_stats({})
-        mode = self.inference_mode
+        mode = self.live_options.inference_mode
         labels = {
             "sgbm": ("视差搜索范围", "一致性阈值"),
             "local": ("本机后端", "本机显卡"),
@@ -352,7 +222,7 @@ class LivePage:
         info = timing.get("info", {})
         remote = info.get("remote_timing", {})
         server = info.get("server_timing", {})
-        mode = self.inference_mode
+        mode = self.live_options.inference_mode
         entries = [
             (
                 "本地校正/缩放",
@@ -531,18 +401,7 @@ class LivePage:
             scale=scale,
             engine=get_engine(),
         )
-        for control in (
-            self.mode_choice,
-            self.location_choice,
-            self.scale_choice,
-            *self.backends.values(),
-            self.near_choice,
-            self.far_choice,
-            self.server_address,
-            self.server_timeout,
-            self.connection_test,
-        ):
-            control.setEnabled(False)
+        self.live_options.set_enabled(False)
         self.update_depth_views()
         self.saved_input.setEnabled(False)
         self.output = None
@@ -641,16 +500,6 @@ class LivePage:
         self.live_button.setText("打开摄像头")
         self.live_button.setEnabled(True)
         self.take_photo.setEnabled(False)
-        for control in (
-            self.mode_choice,
-            self.location_choice,
-            self.scale_choice,
-            *self.backends.values(),
-            self.near_choice,
-            self.far_choice,
-        ):
-            control.setEnabled(True)
-        for control in (self.server_address, self.server_timeout, self.connection_test):
-            control.setEnabled(True)
+        self.live_options.set_enabled(True)
         if self.status.text().startswith(("深度 ", "等待摄像头")):
             self.status.setText("采集已停止。")
