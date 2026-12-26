@@ -1,4 +1,4 @@
-"""从多组同步双目图中提取物体，通过彩色特征和几何约束融合。"""
+"""Register segmented stereo views and fuse them into a colored point cloud and mesh."""
 
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ from .images import save_capture
 def record_view(folder, slot, pair, model, publish=True):
     save_model(folder, model)
     if any(im.shape[1::-1] != tuple(model["size"]) for im in pair):
-        raise ValueError("图像尺寸与标定不符。")
+        raise ValueError("Image size differs from calibration.")
     shot = save_capture(folder, pair)
     if publish:
         publish_view(folder, slot, shot)
@@ -23,10 +23,10 @@ def record_view(folder, slot, pair, model, publish=True):
 
 
 def publish_view(folder, slot, shot):
-    """关键帧附属数据写完后再提交编号，失败时保留旧引用。"""
+    """Update the slot only after all frame data is ready, preserving the old reference on failure."""
     folder, shot = Path(folder), Path(shot)
     if shot.resolve().parent != folder.resolve():
-        raise ValueError("图对目录必须位于当前拍摄组内。")
+        raise ValueError("The pair folder must be inside the current scan.")
     marker = folder / f"view_{slot:02}.txt"
     temp = shot / "slot.tmp"
     temp.write_text(shot.name, encoding="ascii")
@@ -34,7 +34,7 @@ def publish_view(folder, slot, shot):
 
 
 def save_model(folder, model):
-    """保存或核对拍摄与视频共用的原始分辨率标定。"""
+    """Save or verify the original camera calibration shared by captures and video."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     calibration = folder / "calibration.npz"
@@ -53,7 +53,7 @@ def save_model(folder, model):
     if calibration.exists():
         with np.load(calibration) as saved:
             if any(not np.allclose(saved[k], model[k]) for k in keys):
-                raise ValueError("标定已改变，请新建一组拍摄。")
+                raise ValueError("Calibration changed. Start a new scan.")
     else:
         with TemporaryDirectory(dir=folder) as tmp:
             file = Path(tmp) / calibration.name
@@ -71,7 +71,7 @@ def view_paths(folder):
         if marker.exists():
             name = marker.read_text(encoding="ascii").strip()
             if not name.startswith("pair_") or not name[5:].isdecimal():
-                raise ValueError(f"视角 {slot + 1} 的图对编号无效。")
+                raise ValueError(f"Invalid pair ID for view {slot + 1}.")
             path = folder / name
             if all((path / f"{eye}.png").is_file() for eye in ("left", "right")):
                 views[slot] = path
@@ -97,7 +97,7 @@ def read_model(folder):
 
 
 def target_mask(image, seed=None):
-    """使用人工前背景提示分割目标；未提供提示时兼容旧矩形初始化。"""
+    """Initialize GrabCut from foreground and background strokes or a central rectangle."""
     h, w = image.shape[:2]
     if seed is None:
         mask = np.zeros((h, w), np.uint8)
@@ -113,12 +113,13 @@ def target_mask(image, seed=None):
     else:
         mask = cv.resize(seed, (w, h), interpolation=cv.INTER_NEAREST).astype(np.uint8)
         if not np.any(mask == cv.GC_FGD) or not np.any(mask == cv.GC_BGD):
-            raise ValueError("请至少涂抹一处物体前景和一处确定背景。")
+            raise ValueError("Mark both the object and the background.")
         cv.grabCut(image, mask, None, None, None, 4, cv.GC_INIT_WITH_MASK)
     return ((mask & 1) == 1).astype(np.uint8) * 255
 
 
 def object_view(images, result, voxel, mask=None):
+    """Extract a target cloud and SIFT descriptors with valid 3D locations in meters."""
     import open3d as o3d
 
     image = images[0]
@@ -131,30 +132,33 @@ def object_view(images, result, voxel, mask=None):
     )
     keep = valid & (mask > 0) & np.isfinite(xyz).all(axis=2)
     if keep.sum() < 200:
-        raise ValueError("物体有效点不足，请检查深度范围，并使用颜色对比明显的纯色背景。")
+        raise ValueError(
+            "Too few valid object points. Check the depth range and use a contrasting background."
+        )
     cloud = o3d.geometry.PointCloud()
     cloud.points = o3d.utility.Vector3dVector(xyz[keep] / 1000.0)
     cloud.colors = o3d.utility.Vector3dVector(image[keep, ::-1] / 255.0)
     cloud = cloud.voxel_down_sample(voxel)
     if len(cloud.points) < 60:
-        raise ValueError("可用点过少，请减小体素或靠近物体。")
+        raise ValueError("Too few points. Reduce the voxel size or move closer.")
     cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(voxel * 5, 30))
     cloud.orient_normals_towards_camera_location(np.zeros(3))
     keys, features = cv.SIFT_create(nfeatures=2500).detectAndCompute(
         cv.cvtColor(image, cv.COLOR_BGR2GRAY), keep.astype(np.uint8) * 255
     )
     if len(keys) < 8:
-        raise ValueError("可匹配纹理不足，请补拍有纹理的重叠区域。")
+        raise ValueError("Too little texture. Capture overlapping views with distinct features.")
     pixels = np.rint([key.pt for key in keys]).astype(int)
     pixels[:, 0] = np.clip(pixels[:, 0], 0, w - 1)
     pixels[:, 1] = np.clip(pixels[:, 1], 0, h - 1)
     good = keep[pixels[:, 1], pixels[:, 0]]
     if good.sum() < 8:
-        raise ValueError("有效深度上的目标特征不足 8 个。")
+        raise ValueError("Fewer than 8 target features have valid depth.")
     return cloud, xyz[pixels[good, 1], pixels[good, 0]] / 1000.0, features[good]
 
 
 def align(source, target, voxel):
+    """Return the source-to-target rigid transform, or None if RANSAC or ICP rejects it."""
     import open3d as o3d
 
     reg = o3d.pipelines.registration
@@ -170,7 +174,7 @@ def align(source, target, voxel):
         return None
     a, b = np.array(pairs).T
     src, dst = source[1][a], target[1][b]
-    # 对应点的三维刚体变换不依赖拍摄顺序，也适用于翻面。
+    # 3D correspondences determine the rigid transform independently of capture order.
     points = []
     for coords in (src, dst):
         cloud = o3d.geometry.PointCloud()
@@ -212,26 +216,27 @@ def align(source, target, voxel):
 
 
 def fuse(views, voxel, progress, sequence=False):
+    """Optimize poses relative to the first view, then merge and downsample clouds in meters."""
     import open3d as o3d
 
     reg = o3d.pipelines.registration
     graph = reg.PoseGraph()
-    # 环内相邻、层间相邻及翻面与平视层之间建立候选边。
     slots = sorted(views)
+    node_ids = {slot: index for index, slot in enumerate(slots)}
     edges = []
-    for i in slots:
-        for j in slots:
-            if j >= i:
-                continue
-            gap = min((i - j) % 8, (j - i) % 8)
-            layers = i // 8, j // 8
-            if sequence:
-                # 连续关键帧按时间邻近配准，并尝试接回首帧形成闭环。
-                if slots.index(i) - slots.index(j) > 3 and j != slots[0]:
+    for index, i in enumerate(slots):
+        # Link the three previous keyframes and try to close the loop at the first view.
+        candidates = slots[max(0, index - 3) : index] if sequence else slots[:index]
+        if sequence and index > 3:
+            candidates.insert(0, slots[0])
+        for j in candidates:
+            if not sequence:
+                # Older scans use eight views per ring, with inverted views in ring 3.
+                gap = min((i - j) % 8, (j - i) % 8)
+                layers = i // 8, j // 8
+                if layers != (3, 0) and (layers[0] - layers[1] > 1 or gap > 1):
                     continue
-            elif layers != (3, 0) and (layers[0] - layers[1] > 1 or gap > 1):
-                continue
-            progress(f"配准视角 {i + 1} / {j + 1}")
+            progress(f"Aligning views {i + 1} and {j + 1}")
             transform = align(views[i], views[j], voxel)
             if transform is not None:
                 edges.append((i, j, transform))
@@ -248,8 +253,10 @@ def fuse(views, voxel, progress, sequence=False):
             tree.add((i, j))
             break
         else:
-            missing = "、".join(str(i + 1) for i in slots if i not in poses)
-            raise ValueError(f"视角 {missing} 未能对齐。请重拍并保留相邻侧面纹理，或取消底面补拍。")
+            missing = ", ".join(str(i + 1) for i in slots if i not in poses)
+            raise ValueError(
+                f"Could not align views {missing}. Capture overlapping angles with shared texture."
+            )
     for slot in slots:
         graph.nodes.append(reg.PoseGraphNode(poses[slot]))
     for i, j, transform in edges:
@@ -257,11 +264,9 @@ def fuse(views, voxel, progress, sequence=False):
             views[i][0], views[j][0], max(voxel * 3, 0.006), transform
         )
         graph.edges.append(
-            reg.PoseGraphEdge(
-                slots.index(i), slots.index(j), transform, information, (i, j) not in tree
-            )
+            reg.PoseGraphEdge(node_ids[i], node_ids[j], transform, information, (i, j) not in tree)
         )
-    progress("优化相机位姿并融合点云")
+    progress("Optimizing camera poses and merging clouds...")
     reg.global_optimization(
         graph,
         reg.GlobalOptimizationLevenbergMarquardt(),
@@ -278,15 +283,16 @@ def fuse(views, voxel, progress, sequence=False):
 
 
 def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, use_cache=True):
+    """Register at least three views and publish the cloud, mesh, and poses together."""
     if len(paths) < 3:
-        raise ValueError("至少需要 3 组完整左右图对，且相邻视角应有足够重叠。")
+        raise ValueError("At least 3 overlapping stereo pairs are required.")
     import open3d as o3d
+
+    from .keyframes import load_frame_cache
 
     views = {}
     for slot, path in paths.items():
-        progress(f"计算深度 {len(views) + 1} / {len(paths)}")
-        from .keyframes import load_frame_cache
-
+        progress(f"Computing depth for view {len(views) + 1} of {len(paths)}")
         cached = (
             load_frame_cache(path, model, scale, depth_range, getattr(engine, "algorithm", None))
             if use_cache
@@ -303,9 +309,9 @@ def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, u
         try:
             views[slot] = object_view(images, result, voxel, mask)
         except ValueError as error:
-            raise ValueError(f"视角 {slot + 1}：{error}") from error
+            raise ValueError(f"View {slot + 1}: {error}") from error
     cloud, poses = fuse(views, voxel, progress, sequence=(folder / "sequence.json").is_file())
-    progress("生成彩色三角网格")
+    progress("Building a colored triangle mesh...")
     radii = o3d.utility.DoubleVector([voxel * n for n in (1.5, 3, 5)])
     mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(cloud, radii)
     output = folder / f"model_{uuid4().hex[:8]}"
@@ -313,11 +319,11 @@ def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, u
         stage = Path(temp) / "result"
         stage.mkdir()
         if not o3d.io.write_point_cloud(str(stage / "cloud_m.ply"), cloud):
-            raise OSError("点云写入失败")
+            raise OSError("Could not save the point cloud.")
         if not len(mesh.triangles) or not o3d.io.write_triangle_mesh(
             str(stage / "mesh_m.ply"), mesh
         ):
-            raise ValueError("网格生成失败，请检查物体分割和体素大小。")
+            raise ValueError("Mesh generation failed. Check the mask and voxel size.")
         metadata = dict(
             poses=poses,
             voxel_m=voxel,

@@ -1,4 +1,4 @@
-"""检测棋盘角点，执行单目、双目标定及图像校正。"""
+"""Detect chessboard corners, calibrate both cameras, and rectify stereo pairs."""
 
 import cv2 as cv
 import numpy as np
@@ -7,6 +7,7 @@ from .images import read
 
 
 def mono(dataset, pattern, square):
+    """Estimate per-eye intrinsics from inner corner counts and square size in millimeters."""
     board = np.zeros((pattern[0] * pattern[1], 3), np.float32)
     board[:, :2] = np.mgrid[: pattern[0], : pattern[1]].T.reshape(-1, 2) * square
     results = []
@@ -19,7 +20,7 @@ def mono(dataset, pattern, square):
             image = read(path)
             current = image.shape[1::-1]
             if size is not None and current != size:
-                raise ValueError(f"图像尺寸不一致：{path.name}")
+                raise ValueError(f"Image dimensions differ for {path.name}.")
             size = current
             gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
             ok, points = cv.findChessboardCornersSB(gray, pattern)
@@ -44,7 +45,9 @@ def mono(dataset, pattern, square):
                 if side == 0 and sample is None:
                     sample = cv.drawChessboardCorners(image, pattern, points, ok)
         if len(corners) < 3:
-            raise ValueError(f"{['左', '右'][side]}相机仅检出 {len(corners)} 张完整棋盘格")
+            raise ValueError(
+                f"The {['left', 'right'][side]} camera detected only {len(corners)} complete boards."
+            )
         rms, k, d, rotations, translations = cv.calibrateCamera(
             [board] * len(corners), list(corners.values()), size, None, None
         )
@@ -60,16 +63,17 @@ def mono(dataset, pattern, square):
 
 
 def stereo(mono_result):
+    """Fit the relative pose with fixed intrinsics and report the 95th percentile vertical error in pixels."""
     board, size, (left, right), _ = mono_result
     names = sorted(left[3].keys() & right[3].keys())
     if len(names) < 3:
-        raise ValueError("左右共同检出的棋盘格图对不足三对")
+        raise ValueError("Both cameras must detect the board in at least three pairs.")
     lk, ld, rk, rd = (value.copy() for value in (*left[1:3], *right[1:3]))
     left_points = [left[3][name] for name in names]
     right_points = []
     for name, a in zip(names, left_points):
         b = right[3][name]
-        # 水平双目中的棋盘朝向一致，但不同检测器可能从相反角点开始编号。
+        # Corner detection can start at opposite ends of the same board in the two views.
         if np.dot((a[-1] - a[0]).ravel(), (b[-1] - b[0]).ravel()) < 0:
             b = b[::-1].copy()
         right_points.append(b)
@@ -114,6 +118,7 @@ def stereo(mono_result):
 
 
 def rectify(images, model):
+    """Remap both raw frames into the common epipolar coordinate system."""
     if any(image.shape[1::-1] != model["size"] for image in images):
-        raise ValueError("输入分辨率必须与标定图一致")
+        raise ValueError("Input size must match the calibration images.")
     return [cv.remap(image, *maps, cv.INTER_LINEAR) for image, maps in zip(images, model["maps"])]

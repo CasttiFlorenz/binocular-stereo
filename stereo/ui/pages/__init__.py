@@ -1,1 +1,1 @@
-"""提供桌面应用各步骤的页面实现。"""
+"""Workflow pages for calibration, capture, and reconstruction."""

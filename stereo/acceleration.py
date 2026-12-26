@@ -1,4 +1,4 @@
-"""校验 TensorRT 引擎元数据，并管理 CUDA 推理与流同步。"""
+"""Validate TensorRT engine metadata and synchronize CUDA streams."""
 
 import hashlib
 import json
@@ -53,9 +53,9 @@ def validate_metadata(metadata, weights, width, height, search, iterations, gpu,
     )
     for key, value in expected.items():
         if metadata.get(key) != value:
-            raise ValueError(f"TensorRT 引擎配置不匹配：{key}；请重新构建引擎。")
+            raise ValueError(f"TensorRT configuration mismatch for {key}. Rebuild the engine.")
     if metadata.get("validated") is not True:
-        raise ValueError("TensorRT 引擎尚未通过输出对照验证，请先运行构建与验证脚本。")
+        raise ValueError("Run the TensorRT build and validation script before using this engine.")
 
 
 class TensorRTRunner:
@@ -91,16 +91,16 @@ class TensorRTRunner:
         self.runtime = trt.Runtime(self.logger)
         self.engine = self.runtime.deserialize_cuda_engine(Path(path).read_bytes())
         if self.engine is None:
-            raise RuntimeError("无法加载 TensorRT 引擎，请在本机重新构建。")
+            raise RuntimeError("Could not load the TensorRT engine. Rebuild it on this device.")
         self.context = self.engine.create_execution_context()
         if self.context is None:
-            raise RuntimeError("无法创建 TensorRT 执行上下文。")
+            raise RuntimeError("Could not create the TensorRT execution context.")
         self.trt = trt
         self.stream = torch.cuda.Stream()
         self.outputs = {}
         names = {self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)}
         if names != {"left_image", "right_image", "disparity"}:
-            raise ValueError(f"TensorRT 输入输出名称异常：{names}")
+            raise ValueError(f"Unexpected TensorRT input or output names: {names}")
 
     def __call__(self, left, right):
         import torch
@@ -112,9 +112,9 @@ class TensorRTRunner:
             inputs[name] = tensor.to(dtype=dtype).contiguous()
             expected = tuple(self.engine.get_tensor_shape(name))
             if tuple(tensor.shape) != expected:
-                raise ValueError(f"{name} 分辨率不匹配：{tuple(tensor.shape)} != {expected}")
+                raise ValueError(f"{name} dimensions differ: {tuple(tensor.shape)} != {expected}")
             if not self.context.set_input_shape(name, tuple(tensor.shape)):
-                raise RuntimeError(f"TensorRT 无法设置输入尺寸：{name}")
+                raise RuntimeError(f"Cannot set TensorRT input dimensions for {name}.")
             self.context.set_tensor_address(name, inputs[name].data_ptr())
         shape = tuple(self.context.get_tensor_shape("disparity"))
         dtype = dtypes[self.engine.get_tensor_dtype("disparity")]
@@ -125,8 +125,8 @@ class TensorRTRunner:
         caller_stream = torch.cuda.current_stream()
         self.stream.wait_stream(caller_stream)
         if not self.context.execute_async_v3(self.stream.cuda_stream):
-            raise RuntimeError("TensorRT 执行失败。")
+            raise RuntimeError("TensorRT execution failed.")
         caller_stream.wait_stream(self.stream)
-        # 保留输入张量，直到 TensorRT 完成对其内存地址的访问。
+        # Keep input buffers alive until TensorRT finishes reading them.
         self._inputs = inputs
         return output

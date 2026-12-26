@@ -1,4 +1,4 @@
-"""执行双目联合标定并显示校正预览与误差指标。"""
+"""Calibrate the stereo rig and preview rectification and alignment errors."""
 
 import cv2 as cv
 import numpy as np
@@ -10,9 +10,9 @@ from ..widgets import ImagePreview, pager
 
 class StereoPage:
     def build_stereo_page(self):
-        form, workspace = self.page("双目标定")
-        self.button(form, "联合标定并预览校正", self.calibrate_stereo)
-        self.stereo_table = self.result_table(("指标", "结果"))
+        form, workspace = self.page("Stereo Calibration")
+        self.button(form, "Calibrate and rectify", self.calibrate_stereo)
+        self.stereo_table = self.result_table(("Metric", "Result"))
         form.addRow(self.stereo_table)
         self.rect_pair = QComboBox()
         self.rect_pair.setEnabled(False)
@@ -26,9 +26,9 @@ class StereoPage:
     def calibrate_stereo(self):
         if self.mono is None:
             self.status.setText(
-                "请先在单目标定页检查漏检图并确认结果。"
+                "Review missed detections and confirm the results in step 02."
                 if self.pending_mono is not None
-                else "请先完成单目标定。"
+                else "Calibrate each camera first."
             )
             return
 
@@ -46,13 +46,13 @@ class StereoPage:
             self.fill_results(
                 self.stereo_table,
                 [
-                    ("使用图对", str(m["count"])),
-                    ("重投影 RMS (px)", f"{m['rms']:.3f}"),
-                    ("基线长度（mm）", f"{np.linalg.norm(m['t']):.2f}"),
-                    ("相对旋转角（°）", f"{rotation_angle:.3f}"),
-                    ("纵差 P95 (px)", f"{m['vertical']:.3f}"),
+                    ("Pairs used", str(m["count"])),
+                    ("RMS error (px)", f"{m['rms']:.3f}"),
+                    ("Baseline (mm)", f"{np.linalg.norm(m['t']):.2f}"),
+                    ("Rotation (deg)", f"{rotation_angle:.3f}"),
+                    ("Vertical P95 (px)", f"{m['vertical']:.3f}"),
                     *[
-                        (f"平移 {axis}（mm）", f"{value:+.3f}")
+                        (f"{axis} (mm)", f"{value:+.3f}")
                         for axis, value in zip(("Tx", "Ty", "Tz"), m["t"].ravel())
                     ],
                 ],

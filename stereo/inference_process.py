@@ -1,4 +1,4 @@
-"""在独立进程中执行 GPU 推理，隔离异常并支持失败后重试。"""
+"""Isolate GPU inference in a worker process that can restart after failure."""
 
 import atexit
 import multiprocessing as mp
@@ -19,7 +19,7 @@ def _serve(connection, backend, scale):
                 disparity = engine.compute(*payload)
                 connection.send(("ok", disparity, engine.last_info))
             except Exception as error:
-                # 失败后退出进程，释放异常栈中的张量、编译图和 CUDA 上下文。
+                # Exiting releases the CUDA context, compiled graphs, and tensors held by the traceback.
                 connection.send(("error", str(error)))
                 return
     except (EOFError, BrokenPipeError):
@@ -38,7 +38,7 @@ class InferenceProcess:
 
     def configure(self, backend, scale):
         if backend not in {"auto", "torch", "compile", "tensorrt"}:
-            raise ValueError("未知的推理后端。")
+            raise ValueError("Unknown inference backend.")
         with self.lock:
             self.close()
             self.backend, self.scale = backend, scale
@@ -73,7 +73,7 @@ class InferenceProcess:
                 self.connection.send((left, right, q, near))
                 while not self.connection.poll(0.1):
                     if not self.process.is_alive():
-                        raise RuntimeError("GPU 推理进程已退出；请调整参数后重试。")
+                        raise RuntimeError("GPU worker stopped. Adjust the settings and retry.")
                 response = self.connection.recv()
                 if response[0] != "ok":
                     raise RuntimeError(response[1])
@@ -81,7 +81,7 @@ class InferenceProcess:
                 return response[1]
             except (RuntimeError, EOFError, BrokenPipeError, OSError) as error:
                 self.close()
-                raise RuntimeError(str(error) or "GPU 推理进程退出，请重新打开摄像头。") from None
+                raise RuntimeError(str(error) or "GPU worker stopped. Reopen the camera.") from None
 
 
 _engine = InferenceProcess()

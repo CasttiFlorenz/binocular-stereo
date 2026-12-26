@@ -1,4 +1,4 @@
-"""第 06 页的目标标注、后台预检、自动关键帧和双目视频入口。"""
+"""Coordinate target annotation, keyframe selection, and stereo video capture."""
 
 import json
 from pathlib import Path
@@ -7,7 +7,15 @@ from uuid import uuid4
 
 import cv2 as cv
 from PySide6.QtCore import QSignalBlocker, QTimer
-from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QFormLayout, QGroupBox, QProgressDialog, QPushButton
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QProgressDialog,
+    QPushButton,
+)
 
 from ... import core, multiview
 from ...inference import get_engine
@@ -28,70 +36,72 @@ class ScanAutomation:
         self.last_checked_preview = None
         self.scan_check_time = 0.0
         self.recorder = None
-        self.raw_recording_only = QCheckBox("仅录制视频，稍后筛选")
+        self.raw_recording_only = QCheckBox("Record only, process later")
         self.raw_recording_only.setChecked(True)
         self.raw_recording_only.toggled.connect(self.refresh_capture_mode)
         form.addRow(self.raw_recording_only)
-        self.mark_target = QPushButton("标注目标前景 / 背景…")
+        self.mark_target = QPushButton("Mark object and background...")
         self.mark_target.clicked.connect(self.mark_scan_target)
         form.addRow(self.mark_target)
-        self.auto_keyframes = QCheckBox("自动保存匹配的关键帧")
+        self.auto_keyframes = QCheckBox("Auto-save matched keyframes")
         form.addRow(self.auto_keyframes)
-        self.shutter = QPushButton("保存通过预检的关键帧")
+        self.shutter = QPushButton("Save approved keyframe")
         self.shutter.clicked.connect(self.capture_checked_frame)
         form.addRow(self.shutter)
         self.quality_label = self.text_row(form)
         self.sharpness = ScrollSafeDoubleSpinBox()
         self.sharpness.setRange(0, 500)
         self.sharpness.setValue(20)
-        form.addRow("清晰度下限", self.sharpness)
+        form.addRow("Min. sharpness", self.sharpness)
         self.keyframe_limit = ScrollSafeSpinBox()
         self.keyframe_limit.setRange(3, 300)
         self.keyframe_limit.setValue(80)
-        form.addRow("关键帧上限", self.keyframe_limit)
-        self.record_group = QGroupBox("视频录制")
+        form.addRow("Keyframe limit", self.keyframe_limit)
+        self.record_group = QGroupBox("Video recording")
         form.addRow(self.record_group)
         recording = QFormLayout(self.record_group)
         self.codec = ScrollSafeComboBox()
-        self.codec.addItem("MJPG（兼容）", "MJPG")
-        self.codec.addItem("FFV1（无损）", "FFV1")
-        recording.addRow("视频编码", self.codec)
+        self.codec.addItem("MJPG (Lossy)", "MJPG")
+        self.codec.addItem("FFV1 (Lossless)", "FFV1")
+        recording.addRow("Codec", self.codec)
         self.record_fps = ScrollSafeSpinBox()
         self.record_fps.setRange(1, 30)
         self.record_fps.setValue(5)
         self.record_fps.setSuffix(" FPS")
-        self.record_fps.setToolTip("录制时按此上限抽取原始双目帧，不缩小图像；与导入采样间隔独立。")
-        recording.addRow("帧率上限", self.record_fps)
+        self.record_fps.setToolTip(
+            "Limit recording frequency while keeping full resolution. Import sampling is independent."
+        )
+        recording.addRow("Max rate", self.record_fps)
         self.record_limit_mb = ScrollSafeSpinBox()
         self.record_limit_mb.setRange(64, 4096)
         self.record_limit_mb.setSingleStep(64)
         self.record_limit_mb.setValue(512)
         self.record_limit_mb.setSuffix(" MB")
-        recording.addRow("文件上限", self.record_limit_mb)
+        recording.addRow("File limit", self.record_limit_mb)
         self.record_minutes = ScrollSafeSpinBox()
         self.record_minutes.setRange(1, 60)
         self.record_minutes.setValue(5)
-        self.record_minutes.setSuffix(" 分钟")
-        recording.addRow("时长上限", self.record_minutes)
-        self.record_button = QPushButton("开始录制")
+        self.record_minutes.setSuffix(" min")
+        recording.addRow("Time limit", self.record_minutes)
+        self.record_button = QPushButton("Start recording")
         self.record_button.setObjectName("primary")
         self.record_button.clicked.connect(self.toggle_scan_recording)
         recording.addRow(self.record_button)
-        self.pause_recording = QPushButton("暂停录制")
+        self.pause_recording = QPushButton("Pause")
         self.pause_recording.setEnabled(False)
         self.pause_recording.clicked.connect(self.toggle_recording_pause)
         recording.addRow(self.pause_recording)
         self.record_status = self.text_row(recording)
-        self.record_status.setText("录制左右拼接原图，转场时可暂停。")
+        self.record_status.setText("Records side-by-side images. Pause while repositioning.")
         self.video_interval = ScrollSafeDoubleSpinBox()
         self.video_interval.setRange(0.2, 5)
         self.video_interval.setValue(0.5)
-        self.video_interval.setSuffix(" 秒")
+        self.video_interval.setSuffix(" s")
         self.video_interval.setToolTip(
-            "只控制导入后的候选帧间隔，不改变录制文件大小；减小文件请调整录制帧率。"
+            "Controls offline sampling only. Lower the recording rate to reduce file size."
         )
-        form.addRow("采样间隔", self.video_interval)
-        self.video_import = QPushButton("导入双目视频并筛选…")
+        form.addRow("Sample interval", self.video_interval)
+        self.video_import = QPushButton("Import and filter video...")
         self.video_import.clicked.connect(self.import_scan_video)
         form.addRow(self.video_import)
         self.record_timer = QTimer(self)
@@ -113,7 +123,12 @@ class ScanAutomation:
         stopping = self.recorder is not None and self.recorder.stopping.is_set()
         self.record_button.setEnabled(opened and not stopping)
         self.video_import.setEnabled(not busy and self.scan_quality_task is None)
-        for field in (self.raw_recording_only, self.record_group, self.video_interval, self.video_import):
+        for field in (
+            self.raw_recording_only,
+            self.record_group,
+            self.video_interval,
+            self.video_import,
+        ):
             self.scan_form.setRowVisible(field, video)
         self.pause_recording.setVisible(self.recorder is not None)
         self.scan_grid.setRowStretch(1, 0 if self.raw_only else 1)
@@ -123,10 +138,14 @@ class ScanAutomation:
             self.scan_form.setRowVisible(field, not self.raw_only)
         self.mark_target.setEnabled(opened and not legacy)
         self.auto_keyframes.setEnabled(not legacy)
-        self.scan_form.setRowVisible(self.shutter, not self.raw_only and not self.auto_keyframes.isChecked())
+        self.scan_form.setRowVisible(
+            self.shutter, not self.raw_only and not self.auto_keyframes.isChecked()
+        )
         self.shutter.setEnabled(opened and self.checked_frame is not None and not legacy)
         if legacy:
-            self.quality_label.setText("历史图对可直接重建。继续匹配请新建拍摄组。")
+            self.quality_label.setText(
+                "Reconstruct saved pairs directly. Start a new scan for live matching."
+            )
 
     def reset_scan_automation(self):
         self.scan_generation += 1
@@ -137,7 +156,7 @@ class ScanAutomation:
         with QSignalBlocker(self.auto_keyframes):
             self.auto_keyframes.setChecked(True)
         self.quality_label.setStyleSheet("")
-        self.quality_label.setText("打开摄像头，标注目标后缓慢环绕拍摄。")
+        self.quality_label.setText("Open the camera, mark the target, then move slowly around it.")
 
     def ensure_sequence(self):
         self.scan_dir.mkdir(parents=True, exist_ok=True)
@@ -152,7 +171,7 @@ class ScanAutomation:
 
     def mark_scan_target(self):
         if self.raw_only:
-            self.status.setText("仅原图模式不运行实时预检，可在录制后导入视频时标注目标。")
+            self.status.setText("Recording only. Mark the target when importing the video.")
             return
         try:
             preview = self.scan_worker.latest_preview if self.scan_worker is not None else None
@@ -166,7 +185,7 @@ class ScanAutomation:
                     core.rectify((frame[:, :mid], frame[:, mid:]), model), model, self.depth_scale
                 )[0][0]
             else:
-                raise ValueError("请先打开摄像头；导入视频时会单独弹出目标标注。")
+                raise ValueError("Open the camera first. Video import has a separate mask editor.")
             dialog = TargetMaskDialog(image, self)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.ensure_sequence()
@@ -174,11 +193,14 @@ class ScanAutomation:
                 self.scan_generation += 1
                 self.checked_frame = None
                 self.shutter.setEnabled(False)
-                self.quality_label.setText("目标提示已更新，等待后台检查下一帧；请保持目标居中。")
+                self.quality_label.setText(
+                    "Mask updated. Keep the target centered while the next frame is checked."
+                )
         except (OSError, ValueError, cv.error) as error:
             self.status.setText(str(error))
 
     def schedule_scan_check(self, preview):
+        """Check at most one preview at a time and discard stale results after a session change."""
         if (
             self.raw_only
             or not self.mark_target.isEnabled()
@@ -187,7 +209,7 @@ class ScanAutomation:
         ):
             return
         if self.mask_seed is None:
-            self.quality_label.setText("请先标注目标，再缓慢环绕拍摄。")
+            self.quality_label.setText("Mark the target, then move slowly around it.")
             return
         if monotonic() - self.scan_check_time < 1:
             return
@@ -202,7 +224,9 @@ class ScanAutomation:
         limit, sharpness = self.keyframe_limit.value(), self.sharpness.value()
         voxel = self.voxel.value() / 1000
         if automatic and len(existing) >= limit:
-            self.quality_label.setText("已达到关键帧上限，可停止采集并进入 07 重建。")
+            self.quality_label.setText(
+                "Keyframe limit reached. Stop capture and continue to step 07."
+            )
             return
 
         def work():
@@ -220,7 +244,7 @@ class ScanAutomation:
                         )
                 if not selector.references:
                     raise ValueError(
-                        "已有照片缺少当前参数的关键帧缓存，请恢复采集参数或新建自动拍摄组。"
+                        "No matching depth cache. Restore the capture settings or start a new scan."
                     )
             verdict = selector.assess(images, result, seed, voxel, sharpness)
             data = dict(
@@ -254,7 +278,7 @@ class ScanAutomation:
             if generation != self.scan_generation:
                 return
             self.checked_frame = None
-            self.quality_label.setText("预检失败：" + error)
+            self.quality_label.setText("Check failed: " + error)
 
         task.failure.connect(failed)
 
@@ -278,7 +302,7 @@ class ScanAutomation:
         self.checked_frame = data if verdict["accepted"] else None
         color = "#147d37" if verdict["accepted"] else "#a56500"
         self.quality_label.setStyleSheet(f"color: {color};")
-        self.quality_label.setText(verdict["reason"] + f" 目标特征：{verdict.get('features', 0)}")
+        self.quality_label.setText(verdict["reason"] + f" Features: {verdict.get('features', 0)}")
         shown = data["result"][-1].copy()
         shown[verdict["mask"] == 0] //= 4
         self.show_image(self.scan_depth[0], shown)
@@ -287,7 +311,7 @@ class ScanAutomation:
             self.selector.accept(verdict["view"])
             self.scan_views = multiview.view_paths(self.scan_dir)
             self.refresh_scan_group()
-            self.status.setText(f"已自动保存第 {len(self.scan_views)} 个合格关键帧。")
+            self.status.setText(f"Saved keyframe {len(self.scan_views)}.")
 
     @staticmethod
     def write_checked_frame(data):
@@ -322,7 +346,7 @@ class ScanAutomation:
             or data["generation"] != self.scan_generation
             or self.scan_quality_task is not None
         ):
-            self.status.setText("请等待当前视角预检通过，再拍摄；预检未通过不会保存为有效关键帧。")
+            self.status.setText("Wait for the current view to pass the quality check.")
             return
         data = dict(data, slot=max(self.scan_views, default=-1) + 1)
 
@@ -337,7 +361,7 @@ class ScanAutomation:
             self.checked_frame = None
             self.scan_views = multiview.view_paths(self.scan_dir)
             self.refresh_scan_group()
-            self.status.setText("已保存通过预检的图对、目标掩码和深度缓存。")
+            self.status.setText("Saved the stereo pair, target mask, and depth cache.")
 
         self.start_quality_task(work, done)
 
@@ -352,7 +376,7 @@ class ScanAutomation:
             self.pause_recording.setEnabled(False)
             return
         if self.scan_camera is None:
-            self.status.setText("请先打开摄像头；录制不依赖深度推理速度。")
+            self.status.setText("Open the camera before recording.")
             return
         folder = self.root / "captures/videos" / f"video_{uuid4().hex[:8]}"
         try:
@@ -372,8 +396,8 @@ class ScanAutomation:
         for control in (self.codec, self.record_fps, self.record_limit_mb, self.record_minutes):
             control.setEnabled(False)
         self.pause_recording.setEnabled(True)
-        self.pause_recording.setText("暂停录制")
-        self.record_button.setText("停止并保存")
+        self.pause_recording.setText("Pause")
+        self.record_button.setText("Stop and save")
         self.record_timer.start()
         self.refresh_capture_mode()
 
@@ -382,34 +406,36 @@ class ScanAutomation:
             return
         if self.recorder.paused.is_set():
             self.recorder.resume()
-            self.pause_recording.setText("暂停录制")
+            self.pause_recording.setText("Pause")
         else:
             self.recorder.pause()
-            self.pause_recording.setText("继续录制")
+            self.pause_recording.setText("Resume")
 
     def poll_recording(self):
         if self.recorder is None:
             self.record_timer.stop()
             return
         recorder = self.recorder
-        state = "已暂停" if recorder.paused.is_set() else "录制中"
+        state = "Paused" if recorder.paused.is_set() else "Recording"
         self.record_status.setText(
-            f"{state} · {recorder.frames} 帧 · {recorder.bytes_written / 1024**2:.1f} MB"
-            f" · 编码队列丢帧 {recorder.dropped}；录制上限 {recorder.fps} FPS。"
+            f"{state} | {recorder.frames} frames | {recorder.bytes_written / 1024**2:.1f} MB"
+            f" | Dropped {recorder.dropped} | Limit {recorder.fps} FPS"
         )
         if not recorder.thread.is_alive():
             self.status.setText(
-                "录制失败：" + recorder.error
+                "Recording failed: " + recorder.error
                 if recorder.error
-                else f"{recorder.stop_reason}，视频已保存：{recorder.folder}；{recorder.frames} 帧，丢帧 {recorder.dropped}。"
+                else f"{recorder.stop_reason}. Saved {recorder.frames} frames to {recorder.folder}. Dropped {recorder.dropped}."
             )
             self.recorder = None
             self.pause_recording.setEnabled(False)
-            self.record_status.setText(recorder.error or f"已保存 {recorder.frames} 帧 · 丢帧 {recorder.dropped}")
+            self.record_status.setText(
+                recorder.error or f"Saved {recorder.frames} frames | Dropped {recorder.dropped}"
+            )
             self.record_status.setToolTip(str(recorder.folder))
             for control in (self.codec, self.record_fps, self.record_limit_mb, self.record_minutes):
                 control.setEnabled(True)
-            self.record_button.setText("开始录制")
+            self.record_button.setText("Start recording")
             self.refresh_capture_mode()
             self.record_timer.stop()
 
@@ -421,13 +447,15 @@ class ScanAutomation:
             or self.scan_quality_task is not None
             or self.recorder is not None
         ):
-            self.status.setText("请先关闭摄像头，等待深度/预检和视频录制结束，再导入视频。")
+            self.status.setText(
+                "Close the camera and wait for processing and recording to finish before importing video."
+            )
             return
         name, _ = QFileDialog.getOpenFileName(
             self,
-            "选择左右拼接双目视频",
+            "Choose a side-by-side stereo video",
             str(self.root / "captures/videos"),
-            "视频 (*.avi *.mkv *.mp4)",
+            "Videos (*.avi *.mkv *.mp4)",
         )
         if not name:
             return
@@ -443,7 +471,7 @@ class ScanAutomation:
             )
             if not ok or first.shape[:2] != (model["size"][1], model["size"][0] * 2):
                 raise ValueError(
-                    "视频必须是原始标定尺寸的左右拼接双目视频，不能是单目视频或带边框的屏幕录像。"
+                    "Use side-by-side video at the original calibration size, without borders or overlays."
                 )
             mid = first.shape[1] // 2
             scale = self.depth_scale
@@ -465,7 +493,7 @@ class ScanAutomation:
         limit, sharpness = self.keyframe_limit.value(), self.sharpness.value()
         interval, engine = self.video_interval.value(), get_engine()
         timestamps = video_timestamps(file)
-        progress = QProgressDialog("筛选视频关键帧…", "取消", 0, 0, self)
+        progress = QProgressDialog("Selecting video keyframes...", "Cancel", 0, 0, self)
         progress.setMinimumDuration(0)
         progress.canceled.connect(lambda: self.task.requestInterruption() if self.task else None)
 
@@ -490,7 +518,7 @@ class ScanAutomation:
                     elif current % stride:
                         continue
                     if frame.shape != first.shape:
-                        raise ValueError("视频帧尺寸不一致。")
+                        raise ValueError("Video frame dimensions changed.")
                     pair = (frame[:, :mid].copy(), frame[:, mid:].copy())
                     images, working = core.prepare_depth(core.rectify(pair, model), model, scale)
                     inspection = inspect_target(images[0], seed, sharpness)
@@ -519,9 +547,7 @@ class ScanAutomation:
                         self.write_checked_frame(data)
                         selector.accept(verdict["view"])
                         saved += 1
-                    self.scan_message.emit(
-                        f"视频第 {current} 帧：已选 {saved} 个关键帧；{verdict['reason']}"
-                    )
+                    self.scan_message.emit(f"Frame {current} | {saved} saved | {verdict['reason']}")
             finally:
                 reader.release()
                 (folder / "video_selection.json").write_text(
@@ -530,18 +556,15 @@ class ScanAutomation:
             return saved
 
         def done(saved):
-            progress.close()
-            self.scan_views = multiview.view_paths(folder)
-            self.refresh_scan_group()
             self.status.setText(
-                f"视频筛选完成，保留 {saved} 组关键帧；至少 3 组后可进入 07。原视频未修改。"
+                f"Selected {saved} keyframes. Step 07 requires at least 3. The video is unchanged."
             )
 
         self.run(work, done)
 
         def finished():
             progress.close()
-            # 推理失败或取消也保留已落盘的关键帧，避免界面误显示为空组。
+            # Refresh saved frames even when inference fails or the user cancels the import.
             self.scan_views = multiview.view_paths(folder)
             self.refresh_scan_group()
 

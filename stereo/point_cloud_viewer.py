@@ -1,4 +1,4 @@
-"""在独立 Open3D 窗口中显示完整点云并恢复标定相机视角。"""
+"""Display full geometry in Open3D and restore the calibrated camera view."""
 
 import argparse
 import os
@@ -9,7 +9,7 @@ import numpy as np
 
 
 def camera_intrinsics(model, viewport):
-    """按像素中心映射将标定内参缩放至查看窗口尺寸。"""
+    """Map calibrated pixel centers to the viewer resolution."""
     if "p_left" in model:
         k = np.asarray(model["p_left"][:3, :3], dtype=float).copy()
     else:
@@ -35,7 +35,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     if sys.platform == "win32":
         import ctypes
 
-        # 在创建 GLFW 窗口前匹配 Qt 的逐显示器 DPI 上下文，避免内嵌画面缩放异常。
+        # Match Qt's per-monitor DPI settings before GLFW creates the embedded window.
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         ctypes.windll.user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     import open3d as o3d
@@ -55,7 +55,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     else:
         cloud = o3d.io.read_point_cloud(str(cloud_path))
     if cloud.is_empty():
-        raise ValueError("点云为空，无法打开。")
+        raise ValueError("The point cloud is empty.")
     application = gui.Application.instance
     application.initialize()
     windows_directory = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
@@ -65,9 +65,9 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
         description.add_typeface_for_language(str(font), "zh")
         application.set_font(gui.Application.DEFAULT_FONT_ID, description)
     window = application.create_window(
-        "三维模型" if is_mesh else "三维点云", width, height + 44, *position
+        "3D Model" if is_mesh else "Point Cloud", width, height + 44, *position
     )
-    # 查看器不持有未保存状态，关闭时直接结束子进程，避免渲染器析构阻塞。
+    # The viewer owns no unsaved data. Exit directly to avoid blocking on renderer teardown.
     window.set_on_close(lambda: os._exit(0))
     scene = gui.SceneWidget()
     scene.scene = rendering.Open3DScene(window.renderer)
@@ -76,7 +76,7 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     material.shader = "defaultLit" if is_mesh else "defaultUnlit"
     material.point_size = 2.0
     material.sRGB_color = True
-    # 禁止交互期间使用临时降采样副本，始终显示全部有效点。
+    # Keep all valid points visible during interaction.
     scene.scene.add_geometry("cloud", cloud, material, False)
     bounds = cloud.get_axis_aligned_bounding_box()
 
@@ -90,15 +90,15 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
             scene.force_redraw()
             return
         k = camera_intrinsics(model, view_size)
-        # 保留偏离中心的主点；单位外参恢复左相机正视角，不改变导出点的坐标。
+        # Preserve the principal point offset and restore the left camera pose without moving the data.
         scene.setup_camera(k, np.eye(4), *view_size, bounds)
         scene.force_redraw()
 
     toolbar = gui.Horiz(12)
-    reset = gui.Button("恢复相机正视角 (F / R)")
+    reset = gui.Button("Reset view (F / R)")
     reset.set_on_clicked(reset_camera)
     toolbar.add_child(reset)
-    count = f"三角面：{len(cloud.triangles):,}" if is_mesh else f"全部有效点：{len(cloud.points):,}"
+    count = f"Triangles: {len(cloud.triangles):,}" if is_mesh else f"Points: {len(cloud.points):,}"
     toolbar.add_child(gui.Label(count))
     toolbar.add_stretch()
     window.add_child(toolbar)
@@ -132,7 +132,7 @@ if __name__ == "__main__":
     parser.add_argument("--window-x", type=int, default=-1)
     parser.add_argument("--window-y", type=int, default=-1)
     arguments = parser.parse_args()
-    # 独立查看器没有采集或未保存状态，直接退出可避免渲染线程阻塞解释器关闭。
+    # Avoid waiting for the rendering thread during interpreter shutdown.
     try:
         show_cloud(arguments.cloud, arguments.calibration, (arguments.window_x, arguments.window_y))
     except Exception:

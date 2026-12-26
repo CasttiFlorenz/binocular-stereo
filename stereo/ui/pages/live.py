@@ -1,4 +1,4 @@
-"""采集双目画面，配置推理参数并显示连续深度结果。"""
+"""Capture synchronized frames and display live depth and inference diagnostics."""
 
 from time import monotonic
 
@@ -29,24 +29,25 @@ from ..workers import Live
 
 class LivePage:
     def build_live_page(self):
-        form, workspace = self.page("拍照与实时深度")
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form, workspace = self.page("Live Depth")
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.capture_tab = self.tabs.count() - 1
         self.native_camera = None
         self.session_capture = False
         self.valid_pair = None
         self.capture_dir = self.root / "captures"
         actions = QHBoxLayout()
-        self.live_button = QPushButton("打开摄像头")
+        actions.setSpacing(8)
+        self.live_button = QPushButton("Open camera")
         self.live_button.setObjectName("primary")
         self.live_button.clicked.connect(self.toggle_live)
-        self.take_photo = QPushButton("保存左右图")
+        self.take_photo = QPushButton("Save pair")
         self.take_photo.clicked.connect(self.capture_pair)
         actions.addWidget(self.live_button)
         actions.addWidget(self.take_photo)
         form.addRow(actions)
         self.take_photo.setEnabled(False)
-        self.depth_choices = [QCheckBox("左目深度"), QCheckBox("右目深度")]
+        self.depth_choices = [QCheckBox("Left depth"), QCheckBox("Right depth")]
         eyes = QHBoxLayout()
         form.addRow(eyes)
         for choice in self.depth_choices:
@@ -62,10 +63,10 @@ class LivePage:
         for control in (self.live_options.near_choice, self.live_options.far_choice):
             control.valueChanged.connect(self.depth_options_changed)
 
-        self.saved_input = self.button(form, "载入已拍摄图对", self.load_saved_pair)
-        self.live_stats = self.result_table(("采集指标", "数值"))
+        self.saved_input = self.button(form, "Load saved pair", self.load_saved_pair)
+        self.live_stats = self.result_table(("Capture", "Value"))
         form.addRow(self.live_stats)
-        self.timing_stats = self.result_table(("处理阶段", "耗时 / 数据量"))
+        self.timing_stats = self.result_table(("Stage", "Time / size"))
         form.addRow(self.timing_stats)
         self.update_live_stats()
         viewport = QWidget()
@@ -75,10 +76,10 @@ class LivePage:
         self.raw_views = []
         self.depth_views = []
         self.depth_panels = []
-        for column, side in enumerate(("左目", "右目")):
-            raw_panel, raw = self.live_view(f"{side}原图", "等待摄像头画面")
-            title = f"{side}深度" if column == 0 else "右目深度（左目重投影）"
-            depth_panel, depth = self.live_view(title, "等待深度结果")
+        for column, side in enumerate(("Left", "Right")):
+            raw_panel, raw = self.live_view(f"{side} image", "Waiting for camera")
+            title = f"{side} depth" if column == 0 else "Projected right depth"
+            depth_panel, depth = self.live_view(title, "Waiting for depth")
             grid.addWidget(raw_panel, 0, column)
             grid.addWidget(depth_panel, 1, column)
             grid.setColumnStretch(column, 1)
@@ -89,7 +90,8 @@ class LivePage:
         grid.setRowStretch(1, 1)
         workspace.addWidget(viewport, 1)
         self.capture_notice = QLabel()
-        self.capture_notice.setFixedHeight(self.capture_notice.fontMetrics().height() + 8)
+        self.capture_notice.setWordWrap(True)
+        self.capture_notice.setMinimumHeight(self.capture_notice.fontMetrics().height() + 8)
         self.capture_notice.setAlignment(Qt.AlignmentFlag.AlignRight)
         workspace.addWidget(self.capture_notice)
         self.live_timer = QTimer(self)
@@ -113,8 +115,8 @@ class LivePage:
     def mode_changed(self):
         self.depth_options_changed()
         for view in self.depth_views:
-            view.setText("等待深度结果")
-        self.status.setText(f"已选择{self.mode_label}")
+            view.setText("Waiting for depth")
+        self.status.setText(f"Selected {self.mode_label}")
         self.status.setToolTip("")
 
     def depth_options_changed(self, *_):
@@ -128,32 +130,42 @@ class LivePage:
             self.update_live_stats()
 
     def inference_failed(self, message):
-        options = self.rebuild_options if self.tabs.currentIndex() == self.scan_tab + 1 else self.live_options
+        options = (
+            self.rebuild_options
+            if self.tabs.currentIndex() == self.scan_tab + 1
+            else self.live_options
+        )
         if "x:torch.size" in message.lower() and "pe:torch.size" in message.lower():
             self.status.setToolTip(message)
-            origin = "服务器" if options.inference_mode == "remote" else "本机"
+            origin = "server" if options.inference_mode == "remote" else "local machine"
             self.status.setText(
-                f"FFS 视差位置编码容量不足；请更新{origin}的 stereo/fast_stereo.py 并重启推理。"
-                "临时可增大最近距离或降低深度倍率；这不是视频文件大小错误。"
+                f"FFS disparity encoding is too short. Update stereo/fast_stereo.py on the {origin} and restart inference. "
+                "Try a larger near limit or a smaller depth scale."
             )
             return
+        # Older inference servers can still return a localized GPU memory error.
         if any(
             word in message.lower()
-            for word in ("out of memory", "显存不足", "cuda_error_out_of_memory")
+            for word in (
+                "out of memory",
+                "insufficient gpu memory",
+                "\u663e\u5b58\u4e0d\u8db3",
+                "cuda_error_out_of_memory",
+            )
         ):
             self.status.setToolTip(message)
             remote = options.inference_mode == "remote"
             sgbm = options.inference_mode == "sgbm"
-            origin = "本机 CPU" if sgbm else ("服务器 GPU" if remote else "本机 GPU")
-            detail = "请检查服务器所选显卡的空闲显存。" if remote else ""
+            origin = "Local CPU" if sgbm else ("Server GPU" if remote else "Local GPU")
+            detail = "Check free memory on the selected server GPU. " if remote else ""
             message = (
-                f"{origin} 内存不足，请释放内存后重新打开摄像头。"
+                f"{origin} ran out of memory. Free memory and reopen the camera."
                 if sgbm
-                else f"{origin} 显存不足，推理进程已释放。{detail}请降低深度倍率或增大最近距离，然后重新打开摄像头。"
+                else f"{origin} ran out of memory. The worker has stopped. {detail}Reduce depth scale or increase the near limit, then reopen the camera."
             )
             self.status.setText(message)
-            capacity = "内存" if sgbm else "显存"
-            QMessageBox.warning(self, f"{origin} {capacity}不足，请重新选择参数", message)
+            capacity = "RAM" if sgbm else "VRAM"
+            QMessageBox.warning(self, f"{origin} has insufficient {capacity}", message)
         else:
             self.status.setText(message)
 
@@ -186,14 +198,17 @@ class LivePage:
                 for row, key in enumerate(("backend", "gpu"), 8):
                     text = info.get(key) or "—"
                     self.live_stats.item(row, 1).setText(text)
-                    self.live_stats.item(row, 1).setToolTip(text)
+                    item = self.live_stats.item(row, 1)
+                    if item.toolTip() != text:
+                        item.setToolTip(text)
+                        self.live_stats.fit_columns()
             return
         self.update_timing_stats({})
         mode = self.live_options.inference_mode
         labels = {
-            "sgbm": ("视差搜索范围", "一致性阈值"),
-            "local": ("本机后端", "本机显卡"),
-            "remote": ("服务器后端", "服务器显卡"),
+            "sgbm": ("Disparity range", "LR tolerance"),
+            "local": ("Local backend", "Local GPU"),
+            "remote": ("Server backend", "Server GPU"),
         }
         model = self.model
         near, far = self.depth_settings
@@ -206,14 +221,14 @@ class LivePage:
         self.fill_results(
             self.live_stats,
             [
-                ("采集分辨率", capture_size),
-                ("深度分辨率", depth_size),
-                ("基线", f"{np.linalg.norm(model['t']):.1f} mm" if model else "—"),
-                ("深度范围", f"{near / 1000:g} – {far / 1000:g} m"),
-                ("深度帧率", "—"),
-                ("有效像素", "—"),
-                ("后台处理合计", "—"),
-                ("结果提交延迟", "—"),
+                ("Image size", capture_size),
+                ("Depth size", depth_size),
+                ("Baseline", f"{np.linalg.norm(model['t']):.1f} mm" if model else "—"),
+                ("Depth range", f"{near / 1000:g} – {far / 1000:g} m"),
+                ("Depth rate", "—"),
+                ("Valid pixels", "—"),
+                ("Processing", "—"),
+                ("Output delay", "—"),
                 *((label, "—") for label in labels[mode]),
             ],
         )
@@ -225,38 +240,38 @@ class LivePage:
         mode = self.live_options.inference_mode
         entries = [
             (
-                "本地校正/缩放",
+                "Rectify / resize",
                 timing.get("preprocess_ms"),
-                "完整左右图校正与缩放，不含传感器曝光。",
+                "Rectify and resize both images. Excludes exposure time.",
             ),
             (
-                "立体匹配" if mode == "sgbm" else "推理调用合计",
+                "Stereo match" if mode == "sgbm" else "Inference total",
                 timing.get("inference_call_ms"),
-                "从提交左右图到收到视差的总耗时。",
+                "Time from submitting a stereo pair to receiving the disparity map.",
             ),
         ]
         if mode == "remote":
             entries.extend(
                 [
                     (
-                        "本地请求打包",
+                        "Pack request",
                         remote.get("pack_ms"),
-                        "远程请求无损数组序列化，包含在推理调用合计内。",
+                        "Serialize lossless image arrays. Included in inference time.",
                     ),
                     (
-                        "HTTP 完整往返",
+                        "HTTP round trip",
                         remote.get("http_ms"),
-                        "上传、服务端处理、下载与 HTTP/SSH 开销，不能视为纯网络时间。",
+                        "Includes upload, server processing, download, and HTTP and SSH overhead.",
                     ),
                     (
-                        "服务端处理合计",
+                        "Server total",
                         remote.get("server_total_ms"),
-                        "从收齐请求体到打包完响应；包含下面的服务端计算、IPC 和序列化，不含响应发送。",
+                        "From receiving the full request through packing the response. Excludes sending it.",
                     ),
                     (
-                        "服务端推理调用",
+                        "Server inference",
                         server.get("compute_ms"),
-                        "服务器进程启动、模型加载、推理和进程通信；首次可能显著增加。",
+                        "Includes worker startup, model loading, inference, and interprocess communication.",
                     ),
                 ]
             )
@@ -264,14 +279,14 @@ class LivePage:
             entries.extend(
                 [
                     (
-                        "模型 GPU 段",
+                        "GPU interval",
                         info.get("model_gpu_ms"),
-                        "CUDA Event 测量模型调用区间；首次编译和 CPU 提交等待会影响数值，并非官方相同口径。",
+                        "CUDA event interval around the model call. Compilation and CPU scheduling may affect it.",
                     ),
                     (
-                        "模型加载/初始化",
+                        "Model setup",
                         info.get("model_load_ms"),
-                        "推理进程内模型加载与初始化，包含在推理调用合计内。",
+                        "Model loading and initialization in the worker. Included in inference time.",
                     ),
                 ]
             )
@@ -279,34 +294,38 @@ class LivePage:
             entries.extend(
                 [
                     (
-                        "传输/协议余量估算",
+                        "Transfer estimate",
                         remote.get("transport_residual_ms"),
-                        "HTTP 往返减服务端处理合计；仍包含协议、代理和调度，不能当作纯 SSH 传输时间。",
+                        "HTTP round trip minus server time. Includes protocol, proxy, and scheduling overhead.",
                     ),
                     (
-                        "本地响应解包",
+                        "Unpack reply",
                         remote.get("unpack_ms"),
-                        "接收后的数组解码与校验，包含在推理调用合计内。",
+                        "Decode and validate returned arrays. Included in inference time.",
                     ),
                 ]
             )
         entries.extend(
             [
                 (
-                    "本地深度/重投影",
+                    "Depth / projection",
                     timing.get("postprocess_ms"),
-                    "视差转三维、有效点筛选、深度着色及右目投影。",
+                    "Reproject disparity, filter points, color depth, and project to the right camera.",
                 ),
-                ("等待 Qt 提交", timing.get("ui_wait_ms"), "后台完成到 Qt 开始处理该结果的等待。"),
                 (
-                    "本轮 Qt 预览提交",
+                    "Qt queue",
+                    timing.get("ui_wait_ms"),
+                    "Time between worker completion and Qt handling the result.",
+                ),
+                (
+                    "Qt update",
                     timing.get("ui_submit_ms"),
-                    "本轮图像转换、表格更新和设置预览；不包含操作系统实际绘屏。",
+                    "Image conversion, table updates, and preview submission. Excludes OS rendering.",
                 ),
             ]
         )
         self.timing_stats.horizontalHeaderItem(1).setText(
-            "耗时 / 数据量" if mode == "remote" else "耗时"
+            "Time / size" if mode == "remote" else "Time"
         )
         rows = [
             (name, f"{value:.1f} ms" if value is not None else "—") for name, value, _ in entries
@@ -317,7 +336,7 @@ class LivePage:
                 if "request_bytes" in remote and "response_bytes" in remote
                 else "—"
             )
-            rows.append(("请求/响应负载", payload))
+            rows.append(("Upload / reply", payload))
         self.fill_results(self.timing_stats, rows)
         for row, (_, _, hint) in enumerate(entries):
             for col in (0, 1):
@@ -344,7 +363,7 @@ class LivePage:
             self.write_capture(self.raw_sample)
 
     def remember_depth_frame(self, latest, source_pair, info=None):
-        """保存可独立导出的最后有效帧，不受随后参数修改影响。"""
+        """Preserve an exportable snapshot even if the user changes the depth settings later."""
         if latest is None or not latest[1][3].any() or self.model is None:
             return
         self.valid_pair, self.output = source_pair, latest
@@ -360,16 +379,16 @@ class LivePage:
         try:
             folder = save_capture(self.capture_dir, pair)
         except (OSError, ValueError, cv.error) as error:
-            self.capture_notice.setText("保存失败")
+            self.capture_notice.setText("Save failed")
             self.capture_notice.setToolTip(str(error))
-            self.status.setText(f"保存失败：{error}")
+            self.status.setText(f"Save failed: {error}")
             return
         self.clear_cloud_result()
         self.session_capture = True
         self.last_capture = folder
         self.cloud_input_label.setText(folder.name)
         self.cloud_input_label.setToolTip(str(folder))
-        self.capture_notice.setText(f"已保存到 captures/{folder.name}")
+        self.capture_notice.setText(f"Saved to captures/{folder.name}")
         self.capture_notice.setToolTip(str(folder))
         self.capture_completed = True
         self.sync_workflow()
@@ -381,7 +400,7 @@ class LivePage:
             self.take_photo.setEnabled(False)
             return
         if self.model is None:
-            self.status.setText("请先完成双目标定。")
+            self.status.setText("Complete stereo calibration first.")
             return
         width, height = self.model["size"]
         try:
@@ -414,20 +433,20 @@ class LivePage:
         self.capture_notice.clear()
         self.update_live_stats()
         for view in self.raw_views:
-            view.setText("等待摄像头画面")
+            view.setText("Waiting for camera")
         for view in self.depth_views:
-            view.setText("等待深度结果")
+            view.setText("Waiting for depth")
         self.live.failure.connect(self.inference_failed)
         self.live.finished.connect(self.live_finished)
         self.sync_workflow()
-        self.live_button.setText("停止采集")
-        self.status.setText(f"等待摄像头画面 · {self.mode_label}")
+        self.live_button.setText("Stop capture")
+        self.status.setText(f"Waiting for camera | {self.mode_label}")
         self.live_timer.start()
         self.live.start()
         self.native_camera.start()
 
     def native_camera_failed(self, message):
-        self.status.setText(f"同步模组采集失败：{message}")
+        self.status.setText(f"Stereo capture failed: {message}")
         if self.live is not None:
             self.live.requestInterruption()
 
@@ -466,7 +485,7 @@ class LivePage:
         ):
             if choice.isChecked():
                 if frame is None:
-                    view.setText("等待深度结果")
+                    view.setText("Waiting for depth")
                 else:
                     self.show_image(view, frame)
         self.update_live_stats(latest[1], timing)
@@ -475,7 +494,9 @@ class LivePage:
         self.live_stats.item(7, 1).setText(f"{timing['display_latency_ms']:.0f} ms")
         self.update_timing_stats(timing)
         if self.live.isRunning():
-            self.status.setText(f"深度 {self.live.fps:.2f} FPS，有效像素 {latest[1][3].mean():.1%}")
+            self.status.setText(
+                f"Depth {self.live.fps:.2f} FPS | Valid pixels {latest[1][3].mean():.1%}"
+            )
 
     def live_finished(self):
         self.refresh_live()
@@ -489,7 +510,7 @@ class LivePage:
         if self.output is not None and not self.session_capture:
             self.last_capture = None
             self.clear_cloud_result()
-            self.cloud_input_label.setText("最近有效深度帧")
+            self.cloud_input_label.setText("Last valid frame")
             self.capture_completed = True
         self.live.deleteLater()
         self.live = None
@@ -497,9 +518,9 @@ class LivePage:
         self.native_camera.deleteLater()
         self.native_camera = None
         self.sync_workflow()
-        self.live_button.setText("打开摄像头")
+        self.live_button.setText("Open camera")
         self.live_button.setEnabled(True)
         self.take_photo.setEnabled(False)
         self.live_options.set_enabled(True)
-        if self.status.text().startswith(("深度 ", "等待摄像头")):
-            self.status.setText("采集已停止。")
+        if self.status.text().startswith(("Depth ", "Waiting for camera")):
+            self.status.setText("Capture stopped.")

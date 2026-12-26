@@ -1,4 +1,4 @@
-"""集中导出双目标定与三维重建的公共接口。"""
+"""Expose the public calibration and reconstruction API."""
 
 from .calibration import mono, rectify, stereo
 from .images import pairs, read

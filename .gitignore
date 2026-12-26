@@ -1,4 +1,4 @@
-# 本地开发材料与私有配置
+# Local development files and private configuration
 /dev/
 /config.local.json
 /config.*.local.json
@@ -6,7 +6,7 @@
 .env.*
 !.env.example
 
-# Python 环境与缓存
+# Python environments and caches
 __pycache__/
 *.py[cod]
 .venv/
@@ -23,7 +23,7 @@ __pycache__/
 *.egg-info/
 *.log
 
-# 编辑器与操作系统临时文件
+# Editor and OS files
 .idea/
 .vscode/
 .DS_Store
@@ -32,7 +32,7 @@ Thumbs.db
 *.swo
 *~
 
-# 采集与重建输出
+# Captured data and reconstruction outputs
 /captures/
 /reconstructions/
 /reconstruction_*/
@@ -41,7 +41,7 @@ Thumbs.db
 *.npy
 *.npz
 
-# 外部源码、模型与本机编译产物
+# External models and machine-specific build artifacts
 /third_party/
 /external/
 /stereo-models/

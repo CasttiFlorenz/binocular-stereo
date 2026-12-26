@@ -1,4 +1,4 @@
-"""使用 Qt 采集 USB 双目模组的左右拼接画面。"""
+"""Capture side-by-side frames from a USB stereo camera using Qt."""
 
 from queue import Empty, Full, Queue
 from time import monotonic
@@ -47,7 +47,7 @@ class NativeCamera(QObject):
         ]
         if not modes:
             raise ValueError(
-                f"Windows 未向程序提供 {size[0]}×{size[1]} 的原生模式。请检查是否被其他应用占用。"
+                f"Windows cannot provide {size[0]} x {size[1]} video. Close other camera apps."
             )
         jpeg = QVideoFrameFormat.PixelFormat.Format_Jpeg
         mode = max(
@@ -100,6 +100,6 @@ def open_stereo_module(size, parent=None):
     device = stereo_device(QMediaDevices.videoInputs())
     if device is None:
         raise ValueError(
-            "Windows 没有找到同步模组 USB Camera（1BCF:0B15）。请检查 USB 连接并关闭占用相机的程序。"
+            "USB Camera (1BCF:0B15) not found. Check the USB cable and close other camera apps."
         )
     return NativeCamera(device, size, parent)

@@ -1,4 +1,4 @@
-# 桌面界面、双目标定、神经网络推理与点云显示所需的运行依赖。
+# Desktop application, stereo inference, and 3D visualization
 numpy
 opencv-python
 PySide6

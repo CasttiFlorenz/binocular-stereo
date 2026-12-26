@@ -1,4 +1,4 @@
-"""加载 Fast-FoundationStereo 模型并执行完整图像推理。"""
+"""Run Fast-FoundationStereo on full image pairs."""
 
 import importlib
 import json
@@ -27,9 +27,9 @@ def model_paths():
         try:
             settings = json.loads(settings_path.read_text(encoding="utf-8"))
         except (ValueError, OSError) as error:
-            raise ValueError("无法读取 config.local.json，请检查配置文件格式。") from error
+            raise ValueError("Cannot read config.local.json. Check the JSON syntax.") from error
         if not isinstance(settings, dict):
-            raise ValueError("config.local.json 必须是 JSON 对象。")
+            raise ValueError("config.local.json must contain a JSON object.")
     repo = Path(
         os.environ.get("FFS_REPO")
         or settings.get("ffs_repo")
@@ -50,21 +50,21 @@ def model_paths():
 
 
 def disparity_limit(q, near, width):
-    """根据处理分辨率的 Q 矩阵和毫米深度推导视差搜索范围。"""
+    """Compute the disparity search range in pixels from Q and the near limit in millimeters."""
     denominator = near * q[3, 2] - q[2, 2]
     if near <= 0 or abs(denominator) < 1e-12:
-        raise ValueError("无效的深度下限或 Q 矩阵。")
+        raise ValueError("Invalid minimum depth or Q matrix.")
     disparity = (q[2, 3] - near * q[3, 3]) / denominator
     if not np.isfinite(disparity) or disparity <= 0:
-        raise ValueError("标定参数不支持正视差，请检查左右目顺序。")
+        raise ValueError("Expected positive disparity. Check camera order and calibration.")
     search = max(64, math.ceil((disparity + 16) / 32) * 32)
     if search >= width:
-        raise ValueError("最近距离对应的视差超过画面宽度，请增大最近距离。")
+        raise ValueError("Disparity exceeds image width. Increase the near limit.")
     return search
 
 
 def prepare_disparity_embeddings(network, search):
-    """扩展视差轴的固定正弦编码，保留权重内已有前缀，不插值或修改学习参数。"""
+    """Extend the fixed sinusoidal encoding along the disparity axis without changing existing values."""
     import torch
 
     required = math.ceil(search / 16)
@@ -96,7 +96,7 @@ class FastStereoEngine:
         self.last_info = {}
         self.backend = os.environ.get("FFS_BACKEND", "auto").lower()
         if self.backend not in {"auto", "torch", "compile", "tensorrt"}:
-            raise ValueError("FFS_BACKEND 必须为 auto、torch、compile 或 tensorrt。")
+            raise ValueError("Set FFS_BACKEND to auto, torch, compile, or tensorrt.")
         self.trt_runner = None
         self.trt_key = None
 
@@ -106,8 +106,8 @@ class FastStereoEngine:
         repo, weights = model_paths()
         if not (repo / "core" / "foundation_stereo.py").is_file() or not weights.is_file():
             raise ValueError(
-                f"找不到 Fast-FoundationStereo 代码或权重：{repo}；{weights}。"
-                "请设置 FFS_REPO、FFS_WEIGHTS。"
+                f"Fast-FoundationStereo source or weights missing. Checked {repo} and {weights}. "
+                "Set FFS_REPO and FFS_WEIGHTS."
             )
         profile = {}
         if self.backend == "auto" and compile_profile_path().is_file():
@@ -124,10 +124,10 @@ class FastStereoEngine:
         os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(cache))
         os.environ.setdefault("TRITON_CACHE_DIR", str(cache / "triton"))
         if compiling:
-            # PyTorch 2.6 会把非空字符串（包括 "0"）视为禁用编译。
+            # PyTorch 2.6 treats any nonempty value, including "0", as disabling compilation.
             os.environ.pop("TORCH_COMPILE_DISABLE", None)
             os.environ.pop("TORCHDYNAMO_DISABLE", None)
-            # 避免 PyTorch 2.6 在 Windows 上重命名 Triton 缓存时发生冲突。
+            # Avoid Triton cache rename conflicts on Windows with PyTorch 2.6.
             os.environ["TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE"] = "0"
             os.environ.setdefault("TORCHINDUCTOR_COMPILE_THREADS", "1")
         else:
@@ -135,31 +135,31 @@ class FastStereoEngine:
         try:
             import torch
         except ImportError as error:
-            raise ValueError("请使用安装了 CUDA PyTorch 的 Python 环境启动。") from error
+            raise ValueError("Use a Python environment with CUDA-enabled PyTorch.") from error
         if not torch.cuda.is_available():
-            raise ValueError("当前环境无法使用 CUDA，请检查 PyTorch 和显卡驱动。")
+            raise ValueError("CUDA is unavailable. Check PyTorch and the GPU driver.")
         if self.backend == "auto" and compiling:
             compiling = (
                 profile.get("weights_sha256") == weight_hash(weights)
                 and profile.get("torch_version") == torch.__version__
                 and profile.get("gpu") == torch.cuda.get_device_name(0)
             )
-        # 显式导入子模块，避免依赖其他库预先把 Dynamo 挂载到 torch 命名空间。
+        # Import Dynamo explicitly so initialization does not depend on other packages.
         try:
             dynamo_config = importlib.import_module("torch._dynamo.config")
         except ImportError as error:
             raise RuntimeError(
-                f"当前 PyTorch {torch.__version__} 无法加载 Dynamo，请检查服务器的 PyTorch 安装；项目基线为 2.6.0。"
+                f"PyTorch {torch.__version__} could not load Dynamo. Check the installation against version 2.6.0."
             ) from error
         dynamo_config.disable = not compiling
         self.compiling = compiling
         sys.path.insert(0, str(repo))
         importlib.import_module("core.foundation_stereo")
         utilities = importlib.import_module("core.utils.utils")
-        # 完整序列化权重包含模型对象，仅加载可信官方来源的文件。
+        # The checkpoint contains a pickled model. Load only trusted weights.
         network = torch.load(weights, map_location="cpu", weights_only=False)
         if not isinstance(network, torch.nn.Module):
-            raise ValueError("请选择官方 model_best_bp2_serialize.pth 完整模型权重。")
+            raise ValueError("Select the full model_best_bp2_serialize.pth checkpoint.")
         network.args.valid_iters = ITERATIONS
         prepare_disparity_embeddings(network, signature[2])
         self.network = network.cuda().eval()
@@ -168,11 +168,11 @@ class FastStereoEngine:
                 importlib.import_module("triton")
             except ImportError as error:
                 raise ValueError(
-                    "torch.compile 缺少 Triton；请安装 requirements-acceleration.txt。"
+                    "Triton is missing. Install requirements-acceleration.txt for torch.compile."
                 ) from error
             if dynamo_config.disable:
                 raise RuntimeError(
-                    "torch.compile 仍被环境变量禁用，请在新进程中启动 compile 后端。"
+                    "An environment variable disables torch.compile. Enable it and restart the process."
                 )
             self.forward = torch.compile(self.network.forward, dynamic=False, fullgraph=False)
         else:
@@ -221,14 +221,14 @@ class FastStereoEngine:
                         )
                     except (ValueError, OSError):
                         pass
-                # 自动模式优先使用已通过验证的编译配置，再尝试匹配的 TensorRT 引擎。
+                # Prefer a validated compile profile over a matching TensorRT engine in auto mode.
                 use_trt = self.backend == "tensorrt" or (
                     self.backend == "auto" and ready and not self.compiling
                 )
                 if use_trt:
                     if not plan.is_file() or not metadata.is_file():
                         raise ValueError(
-                            "没有匹配的 TensorRT 引擎，请先运行 scripts/build_acceleration.py。"
+                            "No matching TensorRT engine. Run scripts/build_acceleration.py first."
                         )
                     key = (str(plan), plan.stat().st_mtime_ns)
                     if self.trt_key != key:
@@ -285,8 +285,8 @@ class FastStereoEngine:
                 self.trt_runner = self.trt_key = None
                 torch.cuda.empty_cache()
                 raise RuntimeError(
-                    "Fast-FoundationStereo 整帧推理显存不足。"
-                    "请释放显存或降低分辨率；程序不会分条拼接。"
+                    "Fast-FoundationStereo ran out of memory during full-frame inference. "
+                    "Free GPU memory or reduce the depth scale."
                 ) from error
 
 

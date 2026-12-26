@@ -1,4 +1,4 @@
-# 可选加速依赖；先按 README 安装兼容的 CUDA PyTorch。
+# Optional acceleration packages for a CUDA-enabled PyTorch environment.
 triton-windows==3.2.0.post21; sys_platform == 'win32'
 onnx==1.17.0
 tensorrt-cu12==10.13.3.9

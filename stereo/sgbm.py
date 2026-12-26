@@ -1,4 +1,4 @@
-"""使用 OpenCV SGBM 和左右一致性检查在本机 CPU 上计算视差。"""
+"""Compute disparity on the CPU with OpenCV SGBM and a left-right consistency check."""
 
 from time import perf_counter
 
@@ -9,7 +9,7 @@ from .fast_stereo import disparity_limit
 
 
 def matcher(search, *, minimum=0):
-    """创建与双向匹配对应的 SGBM 匹配器。"""
+    """Create a matcher for one direction of the stereo search."""
     return cv.StereoSGBM_create(
         minDisparity=minimum,
         numDisparities=search,
@@ -25,7 +25,7 @@ def matcher(search, *, minimum=0):
 
 
 def match_edges(engine, first, second):
-    """延拓搜索边界后裁回原图，减少边缘整带被匹配器跳过的问题。"""
+    """Pad the search boundary before matching, then crop to restore the original field of view."""
     count = engine.getNumDisparities()
     left = count if engine.getMinDisparity() >= 0 else 0
     padded = [
@@ -36,7 +36,7 @@ def match_edges(engine, first, second):
 
 
 class OpenCVStereo:
-    """执行双向 SGBM、边缘延拓和 1.5 像素一致性筛选。"""
+    """Reject pixels whose forward and reverse disparities disagree by more than 1.5 pixels."""
 
     def __init__(self, search=None, scale=1 / 3):
         self.search = search

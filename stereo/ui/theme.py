@@ -1,4 +1,4 @@
-"""定义桌面应用的配色、样式与标识绘制。"""
+"""Define the desktop color palette, widget styles, and application icon."""
 
 from pathlib import Path
 
@@ -10,7 +10,7 @@ class LensMark(QWidget):
     def __init__(self):
         super().__init__()
         self.setFixedSize(48, 48)
-        self.setToolTip("双目视觉标定与重建")
+        self.setToolTip("Stereo Calibration and 3D Reconstruction")
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -22,7 +22,7 @@ class LensMark(QWidget):
 
 
 STYLE = """
-QWidget { font: 14px "Microsoft YaHei UI"; color: #272832; }
+QWidget { font: 14px "Segoe UI"; color: #272832; }
 #shell { background: #f1f2f5; }
 #bar, StepNavigation { background: #ffffff; border: none; outline: none; }
 StepNavigation::item { color: #454754; border-bottom: 3px solid transparent; }

@@ -1,4 +1,4 @@
-"""将双目视差转换为深度、彩色预览和三维点云。"""
+"""Convert stereo disparity to metric depth, colored previews, and 3D coordinates."""
 
 import cv2 as cv
 import numpy as np
@@ -7,7 +7,7 @@ from .fast_stereo import SCALE, get_engine
 
 
 def depth_model(model, size):
-    """按缩放后的像素中心同步变换 Q、相机内参与投影矩阵。"""
+    """Transform Q, intrinsics, and projection matrices using the resized pixel centers."""
     original = tuple(int(v) for v in model["size"])
     size = tuple(int(v) for v in size)
     sx, sy = size[0] / original[0], size[1] / original[1]
@@ -24,23 +24,24 @@ def depth_model(model, size):
 
 
 def prepare_depth(rectified, model, scale=SCALE):
-    """完整缩放左右图像，不进行空间分条或拼接。"""
+    """Resize both rectified images and return the corresponding camera model."""
     original = tuple(int(v) for v in model["size"])
     if any(image.shape[1::-1] != original for image in rectified):
-        raise ValueError("请使用原标定尺寸的校正图。")
+        raise ValueError("Use rectified images at the original calibration size.")
     if not 0 < scale <= 1:
-        raise ValueError("深度缩放比例必须在 (0, 1] 内。")
+        raise ValueError("Depth scale must be greater than 0 and at most 1.")
     size = tuple(max(1, round(v * scale)) for v in original)
     images = [cv.resize(image, size, interpolation=cv.INTER_AREA) for image in rectified]
     return images, depth_model(model, size)
 
 
 def reconstruct(rectified, model, minimum, maximum, *, engine=None, right_preview=False):
+    """Reproject pixel disparities into millimeters. Invalid depths are NaN."""
     left, right = rectified
     if not 0 < minimum < maximum:
-        raise ValueError("深度范围必须满足 0 < 最近距离 < 最远距离。")
+        raise ValueError("Depth limits must satisfy 0 < near < far.")
     if left.shape != right.shape or left.shape[1::-1] != tuple(model["size"]):
-        raise ValueError("处理图尺寸必须与处理分辨率的标定参数一致。")
+        raise ValueError("Image dimensions must match the scaled calibration.")
     disparity = (engine or get_engine()).compute(left, right, model["q"], minimum)
     xyz = cv.reprojectImageTo3D(disparity, model["q"])
     z = xyz[..., 2]
@@ -53,7 +54,7 @@ def reconstruct(rectified, model, minimum, maximum, *, engine=None, right_previe
     )
     right_color = None
     if right_preview:
-        # 将左目深度投影至校正后的右目；冲突时保留最近深度，遮挡区域留空。
+        # Keep the nearest sample at each right pixel and leave occluded pixels empty.
         right_z = np.full(z.shape, np.inf, dtype=np.float32)
         rows, cols = np.nonzero(valid)
         corresponding = np.rint(cols - disparity[rows, cols]).astype(np.int32)
@@ -66,7 +67,7 @@ def reconstruct(rectified, model, minimum, maximum, *, engine=None, right_previe
 
 
 def color_depth(z, valid, minimum, maximum):
-    # 使用逆深度增强近处对比度，左右目共用相同的显示范围。
+    # Use a shared inverse-depth scale to emphasize nearby surfaces in both previews.
     inv = np.divide(1.0, z, out=np.zeros_like(z, dtype=np.float32), where=valid)
     scale = np.clip((inv - 1 / maximum) * 255 / (1 / minimum - 1 / maximum), 0, 255)
     preview = cv.applyColorMap(scale.astype(np.uint8), cv.COLORMAP_TURBO)
@@ -75,6 +76,7 @@ def color_depth(z, valid, minimum, maximum):
 
 
 def export(folder, rectified, result):
+    """Write metric arrays and a binary PLY with XYZ in meters and left-camera RGB."""
     folder.mkdir(parents=True, exist_ok=False)
     disparity, depth, xyz, valid, preview = result
     left, right = rectified

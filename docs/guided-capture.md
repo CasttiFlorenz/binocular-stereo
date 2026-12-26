@@ -1,56 +1,49 @@
-# 目标预检、关键帧与双目视频
+# Guided capture and object reconstruction
 
-第 06 页提供两种连续采集方式：实时预检后保存关键帧，或先录制同步双目视频、再离线筛选。两者均保存原始左右图、目标掩码和深度缓存，随后在第 07 页进行配准与融合。历史固定角度组可在 07 打开并重建。
+Use tab 06 to collect a sequence of overlapping stereo views of a rigid object. Tab 07 combines the accepted views into one model. Keep the object still, use diffuse lighting, and move the camera slowly enough to retain visible surface detail between views.
 
-## 实时预检与自动保存
+## Live keyframes
 
-1. 在 04 选择深度算法、推理位置、分辨率和深度范围。首次建议 `scale=1/3`；远程模式继续使用已配置的服务器和 SSH 隧道。
-2. 在 06 选择 **实时自动匹配**，点击 **新建拍摄组**，打开摄像头，保持刚性物体居中且完整可见，等待深度画面出现。
-3. 点击 **标注目标前景 / 背景…**，在左目校正图中用绿色涂抹物体内部，用蓝色涂抹桌面、地面、手和其他背景。标注是分割提示，不必描完整轮廓。确认后启用预检。
-4. 默认勾选 **自动保存匹配的关键帧**，缓慢绕物体移动相机，尽量保持物体大小与位置稳定。取消勾选后可手动点击“保存通过预检的关键帧”。
-5. 查看预检提示：首帧通过后成为初始参考；后续帧须清晰、有有效深度与足够目标特征，并通过与最近关键帧的三维配准。重复视角不会自动保存。未通过时先停稳、减小移动幅度或重新标注，不要继续走远。
-6. 结束时关闭摄像头，等待后台检查和保存结束，再进入 07 点击 **配准并重建**。
+1. In tab 04, select the matcher, inference location, scale, and depth range. Include the entire object in the depth range.
+2. In tab 06, create a scan, select live matching, and open the camera. Keep the object visible in both images.
+3. Mark the target on the rectified left image. Paint green strokes inside the object and blue strokes on nearby background surfaces. GrabCut estimates the boundary from these samples.
+4. Leave automatic saving enabled or disable it to save approved frames manually. Wait for the first accepted view before moving.
+5. Move in small steps around the object. If matching fails, return toward the last accepted viewpoint until common features reappear. Stop capture and wait for pending writes before opening tab 07.
 
-预检在后台执行，同一时刻只检查一帧，检查启动间隔至少 1 秒；实际频率还受深度推理与配准耗时影响。保存的是已通过检查的那组图对，可能稍早于当前原图预览。绿色提示表示局部检查通过，不保证测量准确、物体完整或整圈无漂移。
+The first accepted frame establishes a reference. Each later frame must align with one of the last three saved views. A change below both 4 degrees and 15 mm is treated as a duplicate. The default limit is 80 keyframes per sequence, adjustable from 3 to 300.
 
-自动模式默认最多保存 80 个关键帧，可在 3–300 范围内调整。连续序列不使用固定角度槽位，不能直接混入已有固定角度拍摄组；请新建一组。已有连续序列可重新打开、重新标注并继续自动采集，需保持与已有缓存一致的深度设置。
+The strokes stay at fixed image coordinates. If the object shifts substantially, mark it again. The sharpness threshold (default 20) measures Laplacian variance inside the mask. Its value depends on texture and image resolution. Passing a local check cannot guarantee full coverage or prevent drift.
 
-目标提示目前复用于后续画面，**不是目标跟踪模型**。物体移出原位置、尺寸变化明显或分割包含背景时，应重新标注；目标形状或内容改变时应新建拍摄组。清晰度阈值默认 20，只是图像梯度指标，会受纹理和分辨率影响，不是百分比精度。
+## Record stereo video
 
-## 推荐录制方案
+Choose video mode in tab 06. Leave recording-only mode enabled to keep depth inference off during capture. Start with a short test clip and check the dropped-frame count before recording a full pass.
 
-建议先用本应用录制 10–20 秒短片，确认文件可导入、目标分割正确且丢帧较少，再录制完整绕行。
+| Setting | Default | Effect |
+| --- | --- | --- |
+| Codec | MJPG | Lossy compression reduces storage. FFV1 preserves image samples at a higher storage cost. |
+| Recording rate | 5 FPS | Limits how often a full-resolution frame enters the encoder. Adjustable from 1 to 30 FPS. |
+| File limit | 512 MB | Stops recording near the threshold. Buffered writes can increase the final size. |
+| Duration | 5 minutes | Includes time spent paused. |
+| Import interval | 0.5 s | Controls offline candidate selection only. |
 
-1. 完成相机标定，在 06 选择 **双目视频**，保留 **仅录制视频，稍后筛选**，再打开摄像头。这样录制时不消耗深度模型算力或发送远程推理请求。首帧让目标清晰、居中且静止，方便导入时标注。需要边录边预检时可取消此选项。
-2. 默认采用 **MJPG、5 FPS、512 MB、5 分钟**；以 5 FPS 录制仍保留原始每眼分辨率，仅减少时间采样。有损 MJPG 较节省空间，但可能降低细节与匹配质量；需要无损时选择 **FFV1**，建议先试 2–5 FPS。点击 **开始录制**。
-3. 围绕静止物体缓慢移动，始终保留与前一视角共同可见的纹理，避免急转、模糊、手部遮挡、反光和物体变形。移动到下一个位置或目标离开视野时点击 **暂停录制**，待目标重新入镜并停稳后点击 **继续录制**。暂停期间相机预览仍工作，不保存新的画面；已排队的少量画面会完成写入。可先平视绕行，再逐渐改变俯视高度；连续序列不要求按 45° 停顿。不要在一段序列中突然翻动物体。
-4. 点击 **停止并保存**，等待状态栏显示保存路径、帧数和丢帧数。关闭摄像头也会结束录制，但需等待写入完成。
-5. 保留整个 `captures/videos/video_*/` 目录，再按下一节导入。
+Start with the target centered and sharp. Pause when the target leaves the image. Resume at a viewpoint that overlaps the last recorded view. During a pause, the preview stays active and queued frames finish writing. Recording stops automatically if free disk space falls below 512 MB.
 
-输出包括：
+After stopping, wait for the save confirmation. Keep the three files in `captures/videos/video_*/` together.
 
-| 文件 | 内容 |
-| --- | --- |
-| `stereo.avi` | 原始左右拼接画面，左半为左目、右半为右目 |
-| `calibration.npz` | 与原始每眼尺寸对应的标定 |
-| `video.json` | 编码、名义帧率、真实帧时间戳、帧数及丢帧统计 |
+- `stereo.avi` stores the left eye followed by the right eye in each frame. Two 1920 × 1080 images produce one 3840 × 1080 frame.
+- `calibration.npz` describes the original per-eye resolution.
+- `video.json` records capture times, frame counts, encoder drops, and the stop reason. Playback at the nominal frame rate can differ from elapsed capture time.
 
-例如每眼 1920×1080，视频应为 3840×1080。录制取自相机原始回调，独立于深度结果刷新率，先按录制帧率上限限流，后台写盘队列满时丢弃录制帧并计数，不无限排队。FFV1 文件可能很大，需留出磁盘空间。AVI 名义帧率使用设置的录制帧率，实际相机帧率、暂停或丢帧可能改变播放时间；本应用导入时优先按配套时间戳采样。
+## Select frames offline
 
-录制状态显示已写入大小、帧数和编码队列丢帧数。达到大小或时长上限、磁盘剩余空间不足 512 MB 时自动结束并保存；大小阈值检查受单帧尺寸与编码缓冲影响，最终大小可能略超阈值。暂停也计入录制总时长。程序不会删除旧视频。暂停只控制视频写入，不会暂停另外开启的自动关键帧功能。
+Close the camera, set the candidate interval, and import the video in tab 06. Mark the target on the first frame. The importer uses the adjacent calibration file when available and otherwise uses the active calibration. External AVI, MKV, or MP4 files must contain synchronized side-by-side images at the original resolution, without cropping or overlays.
 
-这依赖双目设备本身输出同步左右画面，不能把两个独立单目录像拼接后当作同步双目。外部录制也必须保留原始左右顺序和标定尺寸，不能裁切、缩放、加边框，不能使用屏幕录制或单目手机视频。
+The importer samples by capture timestamp when available and otherwise uses the container frame rate. It checks segmentation and sharpness before computing depth. Each accepted frame must also pass the live registration checks. The scan directory contains `video_selection.json` with the decision for each candidate. Cancellation takes effect between candidates and preserves saved frames.
 
-## 从视频筛选并重建
+## Register and inspect
 
-1. 关闭摄像头，等待深度、预检与录制结束。在 04 设置处理参数；FFS 可选择远程服务器，SGBM 使用本机 CPU。
-2. 在 06 设置 **采样间隔**，默认 0.5 秒；设置连续关键帧上限。这个间隔只控制后处理，不减小已经录制的视频文件，录制大小由编码与录制帧率决定。
-3. 点击 **导入双目视频并筛选…**，选择视频文件。优先读取同目录 `calibration.npz`，没有时使用当前标定，视频尺寸必须吻合。
-4. 在首帧校正图中标注目标并确认。程序新建连续拍摄组，按间隔选取候选帧，先分割并检查清晰度，明显不合格者不调用深度模型，再对其余候选计算深度并检查配准，保存通过检查且不重复的关键帧。分割不是目标识别/跟踪模型，不能保证自动识别所有目标出镜情况，录制时仍应暂停无效片段。取消会在当前候选帧处理结束后停止；推理失败时也保留并显示已保存的帧。
-5. 至少保留 3 组后可在 07 重建；这只是软件下限，完整绕行通常需要更多有重叠的视角。筛选报告 `video_selection.json` 记录候选帧编号、是否接受和原因。
+Tab 07 requires at least three complete stereo pairs. More views are usually needed to cover a whole object. The initial depth settings come from tab 04. Cached results must match the calibration, scale, depth range, and algorithm. Disable cache reuse to choose independent settings or recompute after changing model weights.
 
-视频筛选是离线处理，仍可能较慢，不会对每个视频帧生成网格。07 初始沿用 04 的推理设置。勾选复用时，推理参数置灰，只复用匹配的关键帧深度缓存。取消勾选可单独修改重建参数并重算所有帧。重新勾选会保留这些参数，标定、分辨率、深度范围或算法变化时重新计算；更换权重后请取消勾选 **复用关键帧深度缓存**。保存的目标掩码仍用于重建。
+SIFT descriptors identify candidate correspondences. RANSAC estimates a rigid transform from their 3D coordinates, and point-to-plane ICP refines it. The pose graph links nearby views and attempts loop closure against the first frame. Each pose in `poses.json` maps a view into the first camera's coordinate system.
 
-连续序列按时间邻近关系配准，并尝试接回首帧闭环；传统固定角度组保留原有配准关系。最终目标是融合一个静止刚性物体，不是重建随时间变形的动态物体。当前预检及最终配准、融合与网格生成使用本机 CPU，远程服务器只执行已支持的深度模型推理。
-
-若出现 `x:torch.Size(...), pe:torch.Size(...)`，表示请求视差范围超过完整序列化权重内的固定正弦位置表容量，与视频文件大小无关。推理实现会按需要扩展这张固定编码表并保持原有前缀不变；使用远程推理时须同步服务器的 `stereo/fast_stereo.py` 并重启服务。更大的视差范围仍会增加计算与显存需求，不意味着测距精度自动提高。
+The voxel size controls point density, registration tolerance, and the radii used for ball pivoting. Smaller voxels retain more detail and noise. The value does not specify measurement accuracy. Inspect `cloud_m.ply` for duplicated surfaces and background fragments before checking `mesh_m.ply` for gaps or unwanted triangles. If views fail to connect, capture intermediate angles with shared texture.

@@ -1,4 +1,4 @@
-"""组装桌面窗口，管理共享状态、任务和页面导航。"""
+"""Assemble the main window and coordinate shared state, tasks, and navigation."""
 
 from pathlib import Path
 
@@ -42,7 +42,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         super().__init__()
         self.setObjectName("shell")
         self.setStyleSheet(STYLE)
-        self.setWindowTitle("双目视觉标定与重建")
+        self.setWindowTitle("Stereo Calibration and 3D Reconstruction")
         self.resize(1180, 780)
         self.setMinimumSize(760, 520)
         self.task = self.data = self.mono = self.model = self.output = None
@@ -63,7 +63,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         header.setContentsMargins(8, 0, 8, 0)
         header.addWidget(LensMark())
         self.navigation = StepNavigation()
-        self.navigation.setAccessibleName("实验步骤")
+        self.navigation.setAccessibleName("Workflow")
         self.navigation.setFlow(QListView.Flow.LeftToRight)
         self.navigation.setWrapping(False)
         self.navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -74,13 +74,14 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         self.tabs = WorkspacePages(self.navigation)
         layout.addWidget(self.tabs, 1)
         footer = QHBoxLayout()
+        footer.setSpacing(8)
         footer.setContentsMargins(16, 0, 12, 0)
-        self.status = QLabel("等待导入图对")
+        self.status = QLabel("Import stereo pairs to begin.")
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
-        self.previous_step = QPushButton("上一步")
-        self.next_step = QPushButton("下一步")
+        self.previous_step = QPushButton("Back")
+        self.next_step = QPushButton("Next")
         self.previous_step.clicked.connect(lambda: self.move_step(-1))
         self.next_step.clicked.connect(lambda: self.move_step(1))
         footer.addWidget(self.previous_step)
@@ -100,7 +101,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         imported = bool(self.data)
         monocular = imported and self.mono is not None
         calibrated = monocular and self.model is not None
-        # 查看历史 PLY 无需提前标定或连接相机。
+        # Saved PLY files can be viewed without calibration or a connected camera.
         ready = (True, imported, monocular, calibrated, True, True, True)
         self.navigation.setEnabled(False)
         for index, allowed in enumerate(ready):
@@ -133,7 +134,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         splitter.setChildrenCollapsible(False)
         layout.addWidget(splitter, 1)
         forms = []
-        for name in ("操作与设置", None):
+        for name in ("Controls", None):
             panel = QWidget()
             panel.setObjectName("panel" if name else "stage")
             scroll = QScrollArea()
@@ -162,10 +163,10 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             if name:
-                scroll.setMinimumWidth(348)
-                scroll.setMaximumWidth(430)
+                scroll.setMinimumWidth(350)
+                scroll.setMaximumWidth(480)
             forms.append(form)
-        splitter.setSizes([330, 760])
+        splitter.setSizes([380, 760])
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         return forms
@@ -178,7 +179,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(field, 1)
-        button = QPushButton("浏览…")
+        button = QPushButton("Browse...")
         button.setMinimumWidth(64)
         row.addWidget(button)
         form.addRow(title, row)
@@ -205,7 +206,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         label.setWordWrap(True)
         label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        form.addWidget(label)
+        form.addRow(label)
         return label
 
     def result_table(self, headers):
@@ -215,6 +216,7 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         table.verticalHeader().hide()
+        table.verticalHeader().setMinimumSectionSize(27)
         table.verticalHeader().setDefaultSectionSize(27)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
@@ -230,17 +232,11 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
                 item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 item.setToolTip(value)
                 table.setItem(row_index, column, item)
-        table.setFixedHeight(
-            table.horizontalHeader().sizeHint().height()
-            + table.verticalHeader().length()
-            + 2 * table.frameWidth()
-            + 6
-        )
         table.show()
         table.fit_columns()
 
     def show_image(self, label, image, height_limit=None, width_limit=None):
-        # 左右目切片可能不连续；即使指定行跨度，PySide 仍要求缓冲区在内存中连续。
+        # PySide requires contiguous storage even when a row stride is supplied.
         image = np.ascontiguousarray(image)
         h, w = image.shape[:2]
         qt_image = QImage(image.data, w, h, image.strides[0], QImage.Format.Format_BGR888)
@@ -258,16 +254,16 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
 
     def run(self, work, done):
         if self.live is not None:
-            self.status.setText("请先停止连续深度。")
+            self.status.setText("Stop live depth first.")
             return
         self.tabs.setEnabled(False)
-        self.status.setText("正在处理…")
+        self.status.setText("Processing...")
         self.task = Task(work, self)
         self.navigation.setEnabled(False)
         self.update_step_controls()
 
         def success(value):
-            self.status.setText("完成")
+            self.status.setText("Done")
             done(value)
 
         def finished():
@@ -287,18 +283,18 @@ class App(ImportPage, MonocularPage, StereoPage, DepthPage, LivePage, ScanPage, 
             self.recorder is not None and self.recorder.thread.is_alive()
         ):
             QTimer.singleShot(200, self.close)
-            self.status.setText("正在保存关键帧或视频，请稍候…")
+            self.status.setText("Saving keyframes or video...")
             event.ignore()
             return
         if self.scan_worker is not None:
             self.scan_worker.finished.connect(self.close)
-            self.status.setText("正在结束深度预览…")
+            self.status.setText("Stopping depth preview...")
             event.ignore()
             return
         if self.task is not None or self.live is not None:
             if self.live is not None:
                 self.live.requestInterruption()
-            self.status.setText("正在处理。请等待当前步骤完成。")
+            self.status.setText("Wait for the current task to finish.")
             event.ignore()
         else:
             from ..inference import get_engine

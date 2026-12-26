@@ -1,1 +1,1 @@
-"""提供双目标定、深度估计与三维重建功能。"""
+"""Calibrate stereo cameras and reconstruct 3D geometry."""

@@ -1,4 +1,4 @@
-"""提供无需 Qt 或 Open3D 的单 GPU 推理服务，供 SSH 本地转发访问。"""
+"""Serve single-GPU disparity inference on loopback for SSH port forwarding."""
 
 import argparse
 import json
@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path != "/health":
-            self.error(404, "接口不存在。")
+            self.error(404, "Unknown endpoint.")
             return
         self.reply(
             200,
@@ -53,30 +53,30 @@ class Handler(BaseHTTPRequestHandler):
                     "protocol": 1,
                     "status": "ready",
                     "backends": BACKENDS,
-                    "note": "连接正常不代表权重或 GPU 已验证",
+                    "note": "The health check does not validate the weights or GPU.",
                 }
             ).encode(),
         )
 
     def do_POST(self):
         if self.path != "/infer":
-            self.error(404, "接口不存在。")
+            self.error(404, "Unknown endpoint.")
             return
         try:
             self.connection.settimeout(30)
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
-                raise ValueError("请求体大小无效。")
+                raise ValueError("Invalid request body size.")
             body = self.rfile.read(length)
             if len(body) != length:
-                raise ValueError("请求体不完整。")
+                raise ValueError("Incomplete request body.")
             received_at = perf_counter()
         except (ValueError, OSError) as error:
             self.error(400, error)
             return
-        # 先读完有界请求体，避免未读数据导致 TCP 重置吞掉繁忙响应。
+        # Read the bounded body first so a TCP reset cannot hide a busy response.
         if not self.server.inference_lock.acquire(blocking=False):
-            self.error(429, "服务器正在推理，请等待当前请求完成，不会排队积压。")
+            self.error(429, "Inference in progress. Retry after the current request finishes.")
             return
         try:
             data = decode_arrays(body)
@@ -87,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
                 str(data["backend"].item()),
             )
             if int(data["protocol"].item()) != 1:
-                raise ValueError("客户端协议不匹配。")
+                raise ValueError("Unsupported protocol version.")
             if (
                 left.dtype != np.uint8
                 or right.dtype != np.uint8
@@ -95,16 +95,16 @@ class Handler(BaseHTTPRequestHandler):
                 or left.ndim != 3
                 or left.shape[2] != 3
             ):
-                raise ValueError("左右图必须是相同尺寸的 uint8 三通道图像。")
+                raise ValueError("Expected two equally sized three-channel uint8 images.")
             if (
                 not 1 <= left.shape[0] <= 4096
                 or not 1 <= left.shape[1] <= 4096
                 or q.shape != (4, 4)
                 or not np.isfinite(q).all()
             ):
-                raise ValueError("图像尺寸或 Q 矩阵无效。")
+                raise ValueError("Invalid image dimensions or Q matrix.")
             if backend not in BACKENDS or scale not in (1 / 3, 0.5, 1) or not 100 <= near < 50000:
-                raise ValueError("后端、缩放比例或最近距离无效。")
+                raise ValueError("Invalid backend, scale, or minimum depth.")
             configuration = (backend, scale, left.shape, near)
             if configuration != self.server.configuration:
                 self.server.engine.configure(backend, scale)
@@ -134,14 +134,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--port", type=int, default=8765, help="监听本机回环端口，通过 SSH 隧道访问"
-    )
+    parser.add_argument("--port", type=int, default=8765, help="Loopback port for SSH forwarding")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
-        parser.error("端口必须在 1–65535 之间。")
+        parser.error("Port must be between 1 and 65535.")
     with InferenceServer(("127.0.0.1", args.port)) as server:
-        print(f"推理服务就绪：http://127.0.0.1:{args.port}；首次请求会加载模型。", flush=True)
+        print(
+            f"Listening on http://127.0.0.1:{args.port}. The first inference request loads the model.",
+            flush=True,
+        )
         try:
             server.serve_forever()
         except KeyboardInterrupt:

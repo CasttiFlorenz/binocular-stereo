@@ -1,4 +1,4 @@
-"""导出官方模型，构建并校验本机 TensorRT FP16 引擎。"""
+"""Export Fast-FoundationStereo and validate an FP16 TensorRT engine on the target GPU."""
 
 import argparse
 import json
@@ -18,24 +18,27 @@ def main():
         "--pair",
         type=Path,
         required=True,
-        help="包含原始标定尺寸、已校正的 left.png 和 right.png 的目录",
+        help="Directory containing rectified left.png and right.png",
     )
     parser.add_argument("--calibration", type=Path)
     parser.add_argument(
-        "--scale", type=float, default=1 / 3, help="相对于输入图像的缩放比例，已处理图像可使用 1"
+        "--scale",
+        type=float,
+        default=1 / 3,
+        help="Input scale factor (use 1 for images already at inference size)",
     )
-    parser.add_argument("--near", type=float, default=0.3, help="最近距离，单位米")
+    parser.add_argument("--near", type=float, default=0.3, help="Minimum depth in meters")
     parser.add_argument("--force", action="store_true")
     parser.add_argument(
         "--optimization-level",
         type=int,
         choices=range(6),
         default=0,
-        help="TensorRT 策略搜索强度（0–5），0 用于快速构建",
+        help="TensorRT optimization level (0 to 5). Use 0 for the fastest build.",
     )
     args = parser.parse_args()
     if not 0 < args.scale <= 1 or not 0.1 <= args.near < 50:
-        parser.error("要求 0 < scale ≤ 1 且 0.1 ≤ near < 50 m。")
+        parser.error("Expected 0 < scale <= 1 and 0.1 <= near < 50 m.")
     os.environ["FFS_BACKEND"] = "torch"
     os.environ["TORCH_COMPILE_DISABLE"] = "1"
     os.environ.setdefault("TRITON_CACHE_DIR", str(ROOT / ".torch_cache" / "triton"))
@@ -60,7 +63,7 @@ def main():
     search = disparity_limit(model["q"], args.near * 1000, width)
     plan, metadata_path = artifact_paths(weights, padded_width, padded_height, search, ITERATIONS)
     if plan.exists() and not args.force:
-        raise FileExistsError(f"{plan} 已存在；重新构建请显式传入 --force。")
+        raise FileExistsError(f"{plan} already exists. Pass --force to rebuild it.")
     plan.parent.mkdir(parents=True, exist_ok=True)
     metadata = dict(
         schema=1,
@@ -154,7 +157,7 @@ def main():
     config.set_flag(trt.BuilderFlag.FP16)
     config.clear_flag(trt.BuilderFlag.TF32)
     config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
-    # Softmax 归约对数值误差较敏感，因此保持 FP32 精度。
+    # Keep softmax reductions in FP32 to limit rounding error.
     for i in range(network.num_layers):
         layer = network.get_layer(i)
         if layer.type == trt.LayerType.SOFTMAX:
@@ -162,7 +165,7 @@ def main():
             layer.set_output_type(0, trt.float32)
     serialized = builder.build_serialized_network(network, config)
     if serialized is None:
-        raise RuntimeError("TensorRT 构建失败；尚未启用此引擎。")
+        raise RuntimeError("TensorRT build failed. Engine disabled.")
     timing_path.write_bytes(bytes(config.get_timing_cache().serialize()))
     temporary = plan.with_suffix(".partial")
     temporary.write_bytes(bytes(serialized))
@@ -196,7 +199,7 @@ def main():
     candidate = padder.unpad(output.float())[0, 0].cpu().numpy().copy()
     overlap = (reference > 0) & (reference <= np.arange(width)[None, :])
     if not overlap.any() or not np.isfinite(candidate).all():
-        raise RuntimeError("TensorRT 输出存在无效数值；未启用引擎。")
+        raise RuntimeError("TensorRT returned nonfinite values. Engine disabled.")
     difference = np.abs(candidate[overlap] - reference[overlap])
     comparison = dict(
         median_abs_disparity_px=float(np.median(difference)),
@@ -213,7 +216,9 @@ def main():
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     print(json.dumps(metadata, indent=2), flush=True)
     if not passed:
-        raise RuntimeError("TensorRT 差异超过阈值，已保留诊断信息，但未启用引擎。")
+        raise RuntimeError(
+            "TensorRT error exceeds tolerance. Diagnostics saved and engine disabled."
+        )
     print(f"Validated engine: {plan}", flush=True)
 
 

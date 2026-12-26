@@ -1,1 +1,1 @@
-"""提供双目视觉桌面应用的 Qt 界面。"""
+"""Qt interface for the stereo reconstruction application."""

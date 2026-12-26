@@ -1,4 +1,4 @@
-"""后台录制同步左右拼接视频，并记录真实帧时间与丢帧统计。"""
+"""Record synchronized side-by-side video with capture timestamps and drop counts."""
 
 import json
 import shutil
@@ -12,7 +12,7 @@ import cv2 as cv
 
 
 def video_timestamps(file):
-    """读取本应用录制的真实时间；外部视频使用容器帧率。"""
+    """Read elapsed capture times or return None to use the video frame rate."""
     file = Path(file)
     if file.name != "stereo.avi":
         return None
@@ -31,17 +31,19 @@ def video_timestamps(file):
 
 
 class StereoRecorder:
+    """Limit the recording rate before copying frames into a bounded encoder queue."""
+
     def __init__(self, folder, size, codec="FFV1", fps=5, *, max_mb=512, max_seconds=300):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.size, self.codec, self.fps = tuple(size), codec, fps
         if not 1 <= fps <= 30 or max_mb <= 0 or max_seconds <= 0:
-            raise ValueError("录制帧率须为 1–30 FPS，大小和时长限制须大于零。")
+            raise ValueError("Use 1 to 30 FPS and positive file and time limits.")
         self.max_bytes, self.max_seconds = int(max_mb * 1024**2), max_seconds
         self.paused = Event()
         self.last_enqueued = float("-inf")
         self.throttled = 0
-        self.stop_reason = "手动结束"
+        self.stop_reason = "Stopped manually"
         self.started_at = monotonic()
         self.queue = Queue(maxsize=4)
         self.stopping = Event()
@@ -94,19 +96,19 @@ class StereoRecorder:
                 self.size,
             )
             if not writer.isOpened():
-                raise RuntimeError(f"无法创建 {self.codec} 视频，请选择另一编码格式。")
+                raise RuntimeError(f"Cannot create {self.codec} video. Choose a different codec.")
             self.ready.set()
             while not self.stopping.is_set() or not self.queue.empty():
                 if self.bytes_written >= self.max_bytes:
-                    self.stop_reason = "达到文件大小上限"
+                    self.stop_reason = "File limit reached"
                     self.stop()
                     break
                 if monotonic() - self.started_at >= self.max_seconds:
-                    self.stop_reason = "达到录制时长上限"
+                    self.stop_reason = "Time limit reached"
                     self.stop()
                     break
                 if shutil.disk_usage(self.folder).free < 512 * 1024**2:
-                    self.stop_reason = "磁盘剩余空间不足 512 MB"
+                    self.stop_reason = "Less than 512 MB free"
                     self.stop()
                     break
                 try:
@@ -114,7 +116,7 @@ class StereoRecorder:
                 except Empty:
                     continue
                 if frame.shape[1::-1] != self.size:
-                    raise ValueError("录制帧尺寸改变，已停止录制。")
+                    raise ValueError("Recording stopped because the frame size changed.")
                 writer.write(frame)
                 timestamps.append(timestamp)
                 self.frames += 1
@@ -137,11 +139,11 @@ class StereoRecorder:
                 max_seconds=self.max_seconds,
                 timestamps=timestamps,
                 error=self.error,
-                note="timestamps 为本机单调时钟；AVI 固定帧率，丢帧后的播放时间不等于真实时间。",
+                note="Timestamps use a monotonic clock. Dropped frames affect fixed-rate AVI playback duration.",
             )
             try:
                 (self.folder / "video.json").write_text(
                     json.dumps(metadata, indent=2), encoding="utf-8"
                 )
             except OSError as error:
-                self.error = f"视频元数据写入失败：{error}"
+                self.error = f"Could not save video metadata: {error}"

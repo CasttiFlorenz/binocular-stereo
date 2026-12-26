@@ -1,4 +1,4 @@
-"""导入左右图像目录并预览匹配的图对。"""
+"""Import stereo directories and preview image pairs matched by filename."""
 
 import cv2 as cv
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -10,7 +10,7 @@ from ..widgets import ImagePreview, pager
 
 
 class PairLayout(QHBoxLayout):
-    """根据可用空间在横向和纵向图对布局之间切换。"""
+    """Switch between horizontal and vertical layouts as the viewport changes."""
 
     def setGeometry(self, rect):
         wide = rect.width() > 1.65 * rect.height()
@@ -24,31 +24,31 @@ class ImportPage:
     def build_import_page(self):
         self.pair_list = QListWidget()
         self.pair_list.setObjectName("pairs")
-        self.pair_list.setAccessibleName("图对缩略图")
+        self.pair_list.setAccessibleName("Pair thumbnails")
         self.pair_list.setIconSize(QSize(76, 44))
         self.pair_list.setMinimumHeight(64)
         self.pair_list.currentRowChanged.connect(self.select_import_pair)
         self.pair_list.hide()
-        form, workspace = self.page("导入图对", self.pair_list)
+        form, workspace = self.page("Import Pairs", self.pair_list)
         existing = self.root / "assets"
-        self.left = self.path_row(form, "左图目录", existing / "left")
-        self.right = self.path_row(form, "右图目录", existing / "right")
-        self.button(form, "检查并导入图对", self.import_pairs)
+        self.left = self.path_row(form, "Left folder", existing / "left")
+        self.right = self.path_row(form, "Right folder", existing / "right")
+        self.button(form, "Check and import pairs", self.import_pairs)
         self.thumb_timer = QTimer(self)
         self.thumb_timer.timeout.connect(self.load_thumbnail)
         self.pair_picker = QComboBox()
-        self.pair_picker.setPlaceholderText("选择图对")
-        self.pair_picker.setAccessibleName("图对文件名")
+        self.pair_picker.setPlaceholderText("Select pair")
+        self.pair_picker.setAccessibleName("Image pairs")
         self.pair_picker.setEnabled(False)
         self.pair_picker.currentIndexChanged.connect(self.select_import_pair)
         workspace.addWidget(self.pair_picker)
         preview_row = PairLayout()
         preview_row.setSpacing(12)
         self.import_views = []
-        for side in ("左目", "右目"):
+        for side in ("Left", "Right"):
             group = QGroupBox(side)
             column = QVBoxLayout(group)
-            view = ImagePreview("等待导入")
+            view = ImagePreview("Waiting for images")
             view.expand_viewport(85)
             column.addWidget(view)
             preview_row.addWidget(group, 1)
@@ -96,7 +96,7 @@ class ImportPage:
             self.thumb_index = 0
             self.thumb_timer.start(30)
             self.show_import_pair(sample)
-            self.status.setText(f"已导入 {len(self.data)} 对。下一步打开「单目标定」。")
+            self.status.setText(f"Imported {len(self.data)} pairs. Continue to step 02.")
 
         self.run(work, done)
 

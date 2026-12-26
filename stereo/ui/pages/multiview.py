@@ -1,4 +1,4 @@
-"""引导环绕采集和物体重建。"""
+"""Guide multiview capture and manage reconstruction results."""
 
 from pathlib import Path
 from shutil import copyfile
@@ -10,7 +10,14 @@ import cv2 as cv
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QCheckBox,
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
 )
 
 from ... import core, multiview
@@ -25,7 +32,7 @@ from .scan_automation import ScanAutomation
 
 class ScanPage(ScanAutomation):
     def build_scan_pages(self):
-        form, stage = self.page("引导拍摄")
+        form, stage = self.page("Guided Capture")
         self.scan_tab = self.tabs.count() - 1
         self.scan_camera = None
         self.scan_worker = None
@@ -34,48 +41,51 @@ class ScanPage(ScanAutomation):
         self.scan_timer.timeout.connect(self.preview_scan)
         self.scan_base = self.root / "captures" / "scans"
         self.scan_form = form
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.capture_mode = ScrollSafeComboBox()
-        self.capture_mode.addItem("实时自动匹配", "live")
-        self.capture_mode.addItem("双目视频", "video")
-        form.addRow("采集方式", self.capture_mode)
+        self.capture_mode.addItem("Live matching", "live")
+        self.capture_mode.addItem("Stereo video", "video")
+        form.addRow("Capture mode", self.capture_mode)
         groups = QHBoxLayout()
-        for title, action in (("新建拍摄组", self.new_scan), ("打开拍摄组…", self.open_scan)):
+        groups.setSpacing(8)
+        for title, action in (("New scan", self.new_scan), ("Open scan...", self.open_scan)):
             button = QPushButton(title)
             button.clicked.connect(action)
             groups.addWidget(button)
         form.addRow(groups)
-        self.camera_button = self.button(form, "打开摄像头", self.toggle_scan_camera)
+        self.camera_button = self.button(form, "Open camera", self.toggle_scan_camera)
         self.build_scan_automation(form)
         self.scan_progress = QLabel()
+        self.scan_progress.setWordWrap(True)
         stage.addWidget(self.scan_progress)
         self.depth_panels_scan = []
         previews = self.scan_grid = QGridLayout()
         self.scan_raw = []
         self.scan_depth = []
-        for col, eye in enumerate(("左目", "右目")):
-            panel, view = self.live_view(f"{eye}原图", "等待摄像头画面")
+        for col, eye in enumerate(("Left", "Right")):
+            panel, view = self.live_view(f"{eye} image", "Waiting for camera")
             previews.addWidget(panel, 0, col)
             self.scan_raw.append(view)
-            title = "左目深度" if col == 0 else "右目深度（左目重投影）"
-            panel, view = self.live_view(title, "拍摄时显示深度")
+            title = "Left depth" if col == 0 else "Projected right depth"
+            panel, view = self.live_view(title, "Depth appears during capture")
             previews.addWidget(panel, 1, col)
             self.scan_depth.append(view)
             self.depth_panels_scan.append(panel)
             previews.setColumnStretch(col, 1)
             previews.setRowStretch(col, 1)
         stage.addLayout(previews, 1)
-        sidebar, stage = self.page("物体重建")
-        settings = QGroupBox("重建设置")
+        sidebar, stage = self.page("Reconstruction")
+        settings = QGroupBox("Reconstruction settings")
         sidebar.addRow(settings)
         form = QFormLayout(settings)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.scan_summary = QLabel()
         form.addRow(self.scan_summary)
-        self.button(form, "选择拍摄组…", self.open_scan).setObjectName("")
-        self.reuse_keyframe_depth = QCheckBox("复用关键帧深度缓存")
+        self.button(form, "Select scan...", self.open_scan).setObjectName("")
+        self.reuse_keyframe_depth = QCheckBox("Reuse cached keyframe depth")
         self.reuse_keyframe_depth.setChecked(True)
         self.reuse_keyframe_depth.setToolTip(
-            "仅复用标定、尺寸、深度范围、算法匹配的缓存；更换模型权重后应取消勾选以重新推理。"
+            "Requires matching calibration, size, depth range, and algorithm. Clear this option after changing weights."
         )
         form.addRow(self.reuse_keyframe_depth)
         settings.setObjectName("rebuildOptions")
@@ -89,18 +99,18 @@ class ScanPage(ScanAutomation):
         self.voxel.setRange(0.5, 20)
         self.voxel.setValue(3)
         self.voxel.setSuffix(" mm")
-        form.addRow("融合体素", self.voxel)
-        self.rebuild_button = self.button(form, "配准并重建", self.start_rebuild)
-        results = QGroupBox("模型文件")
+        form.addRow("Voxel size", self.voxel)
+        self.rebuild_button = self.button(form, "Register and reconstruct", self.start_rebuild)
+        results = QGroupBox("Model files")
         sidebar.addRow(results)
         form = QFormLayout(results)
-        self.button(form, "加载已有模型…", self.load_geometry).setObjectName("")
+        self.button(form, "Open model...", self.load_geometry).setObjectName("")
         self.scan_result = self.text_row(form)
-        self.export_result = self.button(form, "导出当前模型…", self.export_geometry)
+        self.export_result = self.button(form, "Export model...", self.export_geometry)
         self.export_result.setObjectName("")
-        self.export_all = self.button(form, "导出整组结果…", self.export_bundle)
+        self.export_all = self.button(form, "Export bundle...", self.export_bundle)
         self.export_all.setObjectName("")
-        self.open_result = self.button(form, "打开输出目录", self.show_scan_folder)
+        self.open_result = self.button(form, "Open output folder", self.show_scan_folder)
         self.open_result.setObjectName("")
         self.geometry_choice = ScrollSafeComboBox()
         self.geometry_choice.currentIndexChanged.connect(self.show_geometry)
@@ -121,7 +131,7 @@ class ScanPage(ScanAutomation):
         self.refresh_scan_group()
 
     def open_scan(self):
-        path = QFileDialog.getExistingDirectory(self, "选择拍摄组", str(self.scan_base))
+        path = QFileDialog.getExistingDirectory(self, "Select a scan", str(self.scan_base))
         if not path:
             return
         folder = Path(path)
@@ -129,11 +139,11 @@ class ScanPage(ScanAutomation):
             views = multiview.view_paths(folder)
             if not views:
                 raise ValueError(
-                    "本组尚未保存有效图对，请新建拍摄组后采集；无需读取空组的标定文件。"
+                    "This scan has no saved pairs. Start a new scan to capture keyframes."
                 )
             multiview.read_model(folder)
         except (OSError, ValueError, KeyError, cv.error) as error:
-            self.status.setText(f"无法读取拍摄组：{error}")
+            self.status.setText(f"Cannot open scan: {error}")
             return
         self.stop_scan_camera()
         self.reset_scan_automation()
@@ -143,12 +153,14 @@ class ScanPage(ScanAutomation):
     def refresh_scan_group(self):
         count = len(self.scan_views)
         legacy = count and not (self.scan_dir / "sequence.json").is_file()
-        unit = "组历史图对" if legacy else "个关键帧"
+        unit = "saved pairs" if legacy else "keyframes"
         summary = f"{self.scan_dir.name} · {count} {unit}"
         self.scan_progress.setText(summary)
-        self.scan_summary.setText(f"{count} {unit}" if count else "尚未选择拍摄组")
+        self.scan_summary.setText(f"{count} {unit}" if count else "No scan selected")
         self.scan_summary.setToolTip(str(self.scan_dir) if count else "")
-        self.rebuild_button.setToolTip("至少需要 3 组有效图对" if count < 3 else str(self.scan_dir))
+        self.rebuild_button.setToolTip(
+            "At least 3 valid pairs required" if count < 3 else str(self.scan_dir)
+        )
         self.rebuild_button.setEnabled(count >= 3)
         self.clear_geometry()
         self.refresh_capture_mode()
@@ -157,10 +169,10 @@ class ScanPage(ScanAutomation):
 
     def preview_last_scan(self):
         for view in self.scan_depth:
-            view.setText("等待深度结果")
+            view.setText("Waiting for depth")
         for view, name in zip(self.scan_raw, ("left.png", "right.png")):
             if not self.scan_views:
-                view.setText("等待摄像头画面")
+                view.setText("Waiting for camera")
                 continue
             try:
                 self.show_image(view, core.read(self.scan_views[max(self.scan_views)] / name))
@@ -194,15 +206,15 @@ class ScanPage(ScanAutomation):
             return
         self.scan_camera.failed.connect(self.scan_failed)
         self.scan_camera.frame_ready.connect(self.on_record_frame)
-        self.camera_button.setText("关闭摄像头")
+        self.camera_button.setText("Close camera")
         for view in self.scan_raw:
-            view.setText("等待摄像头画面")
+            view.setText("Waiting for camera")
         for view in self.scan_depth:
-            view.setText("等待深度结果")
+            view.setText("Waiting for depth")
         self.refresh_capture_mode()
         if self.raw_only:
             for view in self.scan_depth:
-                view.setText("仅采集原图/视频；导入视频时计算深度")
+                view.setText("Depth is computed on import")
             self.scan_timer.start(60)
             self.scan_camera.start()
             return
@@ -229,7 +241,7 @@ class ScanPage(ScanAutomation):
         if self.scan_views:
             return multiview.read_model(self.scan_dir)
         if self.model is None:
-            raise ValueError("新建拍摄组前请先完成双目标定。")
+            raise ValueError("Complete stereo calibration before starting a scan.")
         return self.model
 
     def scan_failed(self, message):
@@ -240,8 +252,8 @@ class ScanPage(ScanAutomation):
     def scan_depth_failed(self, message):
         if self.scan_camera is not None:
             for view in self.scan_depth:
-                view.setText("深度不可用，请检查第 04 步的推理设置")
-            self.status.setText(f"深度预览失败：{message}")
+                view.setText("Depth unavailable. Check step 04.")
+            self.status.setText(f"Depth preview failed: {message}")
 
     def scan_worker_finished(self):
         if self.scan_camera is None:
@@ -266,7 +278,7 @@ class ScanPage(ScanAutomation):
             else:
                 camera.deleteLater()
             camera.stop()
-        self.camera_button.setText("打开摄像头")
+        self.camera_button.setText("Open camera")
         self.refresh_capture_mode()
 
     def preview_scan(self):
@@ -297,12 +309,14 @@ class ScanPage(ScanAutomation):
             or self.scan_quality_task is not None
             or self.recorder is not None
         ):
-            self.status.setText("请等待相机深度、关键帧预检和视频保存结束，再开始重建。")
+            self.status.setText(
+                "Wait for depth processing, keyframe checks, and recording to finish."
+            )
             return
         try:
             paths = multiview.view_paths(self.scan_dir)
             if len(paths) < 3:
-                raise ValueError("请先在 06 采集至少 3 组有效图对。")
+                raise ValueError("Capture at least 3 valid pairs in step 06.")
             model = multiview.read_model(self.scan_dir)
             scale = self.rebuild_options.configure(model)
             limits = self.rebuild_options.limits
@@ -329,7 +343,7 @@ class ScanPage(ScanAutomation):
         def done(result):
             folder, points, faces = result
             self.set_geometry(folder / "mesh_m.ply", True)
-            self.scan_result.setText(f"{folder.name} · {points:,} 个点 · {faces:,} 个三角面")
+            self.scan_result.setText(f"{folder.name} | {points:,} points | {faces:,} triangles")
 
         self.run(work, done)
 
@@ -339,7 +353,7 @@ class ScanPage(ScanAutomation):
         self.scan_result.clear()
         self.scan_result.setToolTip("")
         self.scan_result.hide()
-        self.scan_cloud.message.setText("选择拍摄组进行重建，或加载已有点云、网格。")
+        self.scan_cloud.message.setText("Select a scan to reconstruct or open a cloud or mesh.")
         self.geometry_choice.hide()
         self.export_all.hide()
         self.export_result.setEnabled(False)
@@ -349,11 +363,11 @@ class ScanPage(ScanAutomation):
         self.scan_output = file.parent
         self.geometry_choice.blockSignals(True)
         self.geometry_choice.clear()
-        self.geometry_choice.addItem("彩色网格" if is_mesh else "融合点云", file)
+        self.geometry_choice.addItem("Colored mesh" if is_mesh else "Fused cloud", file)
         other = file.with_name("cloud_m.ply" if is_mesh else "mesh_m.ply")
         paired = file.name == ("mesh_m.ply" if is_mesh else "cloud_m.ply") and other.is_file()
         if paired:
-            self.geometry_choice.addItem("融合点云" if is_mesh else "彩色网格", other)
+            self.geometry_choice.addItem("Fused cloud" if is_mesh else "Colored mesh", other)
         self.geometry_choice.blockSignals(False)
         self.geometry_choice.setVisible(paired)
         self.export_result.setEnabled(True)
@@ -365,7 +379,7 @@ class ScanPage(ScanAutomation):
 
     def load_geometry(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "加载点云或三角网格", str(self.scan_base), "PLY 模型 (*.ply)"
+            self, "Open a point cloud or triangle mesh", str(self.scan_base), "PLY models (*.ply)"
         )
         if not path:
             return
@@ -378,7 +392,7 @@ class ScanPage(ScanAutomation):
             mesh = bool(kind & o3d.io.CONTAINS_TRIANGLES)
             geometry = (o3d.io.read_triangle_mesh if mesh else o3d.io.read_point_cloud)(str(file))
             if geometry.is_empty() or (mesh and not geometry.has_triangles()):
-                raise ValueError("PLY 文件为空或无法读取。")
+                raise ValueError("Empty or unreadable PLY file.")
             return mesh
 
         self.run(inspect, lambda mesh: self.set_geometry(file, mesh))
@@ -392,7 +406,7 @@ class ScanPage(ScanAutomation):
     def export_geometry(self):
         source = self.geometry_choice.currentData()
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出当前模型", source.name, "PLY 模型 (*.ply)"
+            self, "Export current model", source.name, "PLY models (*.ply)"
         )
         if not path:
             return
@@ -400,10 +414,10 @@ class ScanPage(ScanAutomation):
         if target.suffix.lower() != ".ply":
             target = Path(path + ".ply")
             if target.exists():
-                self.status.setText("目标文件已存在，请选择其他名称。")
+                self.status.setText("File already exists. Choose a different name.")
                 return
         if target.resolve() == source.resolve():
-            self.status.setText("当前模型已保存在该位置。")
+            self.status.setText("The model is already saved here.")
             return
 
         def export():
@@ -416,7 +430,7 @@ class ScanPage(ScanAutomation):
         self.run(export, self.export_finished)
 
     def export_bundle(self):
-        directory = QFileDialog.getExistingDirectory(self, "选择导出位置")
+        directory = QFileDialog.getExistingDirectory(self, "Choose export folder")
         if not directory:
             return
         source = self.scan_output
@@ -435,7 +449,7 @@ class ScanPage(ScanAutomation):
         self.run(export, self.export_finished)
 
     def export_finished(self, path):
-        self.status.setText(f"已导出到 {path}")
+        self.status.setText(f"Exported to {path}")
         self.status.setToolTip(str(path))
 
     def show_scan_folder(self):

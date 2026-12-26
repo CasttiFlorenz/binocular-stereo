@@ -1,4 +1,4 @@
-# 源码与文档统一使用 LF，图像按二进制保存。
+# Use LF for source and documentation. Preserve image bytes.
 * text=auto
 .gitignore text eol=lf
 .gitattributes text eol=lf

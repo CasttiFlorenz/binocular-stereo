@@ -1,4 +1,4 @@
-"""使用前景与背景画笔标注校正左图，生成 GrabCut 目标提示。"""
+"""Collect foreground and background strokes on the rectified left image for GrabCut."""
 
 import cv2 as cv
 import numpy as np
@@ -25,7 +25,7 @@ class MaskCanvas(QWidget):
         self.seed[h // 10 : h * 9 // 10, w // 10 : w * 9 // 10] = cv.GC_PR_FGD
         self.foreground = True
         self.radius = max(3, round(min(h, w) * 0.025))
-        self.setFixedSize(min(900, w), max(100, round(h * min(900, w) / w)))
+        self.setFixedSize(min(900, w), round(h * min(900, w) / w))
 
     def paintEvent(self, event):
         shown = self.image.copy()
@@ -61,17 +61,28 @@ class MaskCanvas(QWidget):
 class TargetMaskDialog(QDialog):
     def __init__(self, image, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("目标掩码：绿色标物体，蓝色标背景")
+        self.setWindowTitle("Target mask")
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "用前景笔涂物体内部、背景笔涂椅子/地面等非目标。边界留给 GrabCut；相机视角改变后需检查并重新标注。"
+            "Paint inside the object in green and mark the background in blue. GrabCut estimates the outline. Check the mask again when the viewpoint changes."
         )
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.canvas = MaskCanvas(image)
-        layout.addWidget(self.canvas)
+        # Reserve space for instructions and actions on small or high-DPI screens.
+        available = self.screen().availableGeometry()
+        self.canvas.setFixedSize(
+            self.canvas.size()
+            .scaled(
+                max(1, available.width() - 60),
+                max(1, available.height() - 220),
+                Qt.AspectRatioMode.KeepAspectRatio,
+            )
+            .boundedTo(self.canvas.size())
+        )
+        layout.addWidget(self.canvas, 0, Qt.AlignmentFlag.AlignCenter)
         row = QHBoxLayout()
-        for name, value in (("绿色：物体前景", True), ("蓝色：确定背景", False)):
+        for name, value in (("Object (green)", True), ("Background (blue)", False)):
             button = QPushButton(name)
             button.clicked.connect(
                 lambda checked=False, v=value: setattr(self.canvas, "foreground", v)
@@ -87,6 +98,6 @@ class TargetMaskDialog(QDialog):
 
     def validate(self):
         if not np.any(self.canvas.seed == cv.GC_FGD) or not np.any(self.canvas.seed == cv.GC_BGD):
-            QMessageBox.warning(self, "标注不足", "请至少涂抹一处前景和一处确定背景。")
+            QMessageBox.warning(self, "Incomplete mask", "Mark both the object and the background.")
             return
         self.accept()

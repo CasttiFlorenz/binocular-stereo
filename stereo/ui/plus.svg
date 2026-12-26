@@ -1,4 +1,4 @@
-<!-- 界面数值输入控件的矢量按钮图标。 -->
+<!-- Increment button for numeric inputs. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
   <path d="M3 8h10 M8 3v10" stroke="#454754" stroke-width="1.6" stroke-linecap="round"/>
 </svg>

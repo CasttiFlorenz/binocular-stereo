@@ -1,4 +1,4 @@
-"""在后台线程中执行标定任务与连续双目处理。"""
+"""Run calibration and continuous stereo processing outside the GUI thread."""
 
 from time import monotonic
 
@@ -8,7 +8,7 @@ from .. import core
 
 
 class TimedInference:
-    """记录一次推理调用的完整耗时及对应帧的后端信息。"""
+    """Measure one inference call and retain the backend details for the same frame."""
 
     def __init__(self, engine):
         self.engine = engine
@@ -39,6 +39,8 @@ class Task(QThread):
 
 
 class Live(QThread):
+    """Process the latest stereo pair and keep its raw images, depth, and timings together."""
+
     failure = Signal(str)
 
     def __init__(
@@ -80,13 +82,13 @@ class Live(QThread):
                     if monotonic() - last_frame < 4:
                         continue
                     raise ValueError(
-                        "相机 4 秒内未返回画面，请检查 USB 连接并关闭占用设备的其他程序。"
+                        "No frames for 4 seconds. Check USB and close other camera apps."
                     )
                 last_frame = monotonic()
                 source_timestamp = getattr(self.native, "last_read_timestamp", last_frame)
                 if frame.shape[:2] != (height, width * 2):
                     raise ValueError(
-                        f"实际输入 {frame.shape[1]}×{frame.shape[0]}，需要 {width * 2}×{height} 左右拼接画面。"
+                        f"Received {frame.shape[1]} x {frame.shape[0]}. Expected {width * 2} x {height} side-by-side video."
                     )
                 pair = frame[:, :width].copy(), frame[:, width:].copy()
                 self.raw_pair = pair

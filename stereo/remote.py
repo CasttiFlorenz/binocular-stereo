@@ -1,4 +1,4 @@
-"""通过 HTTP 传输无损图像与视差，连接 SSH 隧道后的远程推理服务。"""
+"""Exchange lossless stereo arrays and disparity maps over an HTTP connection."""
 
 import io
 import json
@@ -35,9 +35,11 @@ class RemoteEngine:
             or parsed.query
             or parsed.fragment
         ):
-            raise ValueError("服务地址须为 http(s)://主机:端口，不包含账号、查询或片段。")
+            raise ValueError(
+                "Use http(s)://host:port without credentials, query parameters, or fragments."
+            )
         if parsed.path not in ("", "/"):
-            raise ValueError("服务地址只填写主机和端口，不包含接口路径。")
+            raise ValueError("Enter the server URL without an endpoint path.")
         self.address = address.strip().rstrip("/")
         self.timeout = float(timeout)
         self.last_info = {}
@@ -46,7 +48,7 @@ class RemoteEngine:
 
     def configure(self, backend, scale):
         if backend not in BACKENDS:
-            raise ValueError("未知的推理后端。")
+            raise ValueError("Unknown inference backend.")
         self.backend, self.scale = backend, scale
         self.last_info = {}
 
@@ -59,18 +61,20 @@ class RemoteEngine:
                 self.response_headers = dict(response.headers)
                 body = response.read(MAX_BODY + 1)
                 if len(body) > MAX_BODY:
-                    raise RuntimeError("服务器响应超过大小上限。")
+                    raise RuntimeError("Server response exceeds the size limit.")
                 return body
         except HTTPError as error:
             detail = error.read(4096).decode("utf-8", errors="replace")
-            raise RuntimeError(f"远程推理失败（HTTP {error.code}）：{detail}") from None
+            raise RuntimeError(f"Remote inference failed (HTTP {error.code}): {detail}") from None
         except (URLError, TimeoutError, socket.timeout, OSError) as error:
-            raise RuntimeError(f"远程连接失败或超时，请检查服务与 SSH 隧道：{error}") from None
+            raise RuntimeError(
+                f"Connection failed or timed out. Check the service and SSH tunnel. {error}"
+            ) from None
 
     def health(self):
         result = json.loads(self.request("/health", timeout=min(self.timeout, 5)))
         if result.get("protocol") != 1:
-            raise ValueError("服务器协议不匹配，请更新两端仓库。")
+            raise ValueError("Protocol mismatch. Update both the client and server.")
         return result
 
     def compute(self, left, right, q, near):
@@ -94,7 +98,7 @@ class RemoteEngine:
             or disparity.dtype != np.float32
             or not np.isfinite(disparity).all()
         ):
-            raise RuntimeError("服务器返回的视差尺寸、类型或数值无效。")
+            raise RuntimeError("The server returned invalid disparity dimensions, type, or values.")
         self.last_info = json.loads(str(result["info"].item()))
         self.last_info["location"] = "remote"
         finished = perf_counter()

@@ -1,4 +1,4 @@
-"""提供步骤导航、图像预览和指标表格等界面组件。"""
+"""Provide workflow navigation, image previews, and measurement tables."""
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
@@ -18,22 +18,22 @@ from PySide6.QtWidgets import (
 
 
 class IgnoreWheel:
-    """将滚轮事件交还父级滚动区域，避免误改参数。"""
+    """Pass wheel events to the scroll area to prevent accidental parameter changes."""
 
     def wheelEvent(self, event):
         event.ignore()
 
 
 class ScrollSafeComboBox(IgnoreWheel, QComboBox):
-    """保留点击与键盘选择，禁用控件本身的滚轮切换。"""
+    """Allow mouse clicks and keyboard selection without wheel changes."""
 
 
 class ScrollSafeSpinBox(IgnoreWheel, QSpinBox):
-    """保留输入与加减按钮，禁用整数参数的滚轮修改。"""
+    """Edit integers with the keyboard or step buttons only."""
 
 
 class ScrollSafeDoubleSpinBox(IgnoreWheel, QDoubleSpinBox):
-    """保留输入与加减按钮，禁用小数参数的滚轮修改。"""
+    """Edit decimal values with the keyboard or step buttons only."""
 
 
 class Chevron(QToolButton):
@@ -41,7 +41,7 @@ class Chevron(QToolButton):
         super().__init__()
         self.step = step
         self.setFixedSize(28, 56)
-        self.setToolTip("上一对" if step < 0 else "下一对")
+        self.setToolTip("Previous pair" if step < 0 else "Next pair")
         self.setAccessibleName(self.toolTip())
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -88,8 +88,19 @@ class StepNavigation(QListWidget):
         super().resizeEvent(event)
         if self.count():
             width = self.viewport().width() // self.count()
+            compact = ("Import", "Mono", "Stereo", "Depth", "Cloud", "Capture", "Rebuild")
             for index in range(self.count()):
-                self.item(index).setSizeHint(QSize(width, 52))
+                item = self.item(index)
+                title = item.data(Qt.ItemDataRole.UserRole)
+                number = f"{index + 1:02}"
+                full = f"{number}   {title}"
+                short = f"{number}  {compact[index]}"
+                item.setToolTip(full)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, full)
+                item.setText(
+                    full if self.fontMetrics().horizontalAdvance(full) + 16 <= width else short
+                )
+                item.setSizeHint(QSize(width, 52))
 
 
 class MetricTable(QTableWidget):
@@ -99,12 +110,19 @@ class MetricTable(QTableWidget):
 
     def fit_columns(self):
         width = self.viewport().width()
-        label_width = int(width * (0.28 if self.columnCount() == 3 else 0.43))
+        label_width = int(width * (0.34 if self.columnCount() == 3 else 0.46))
         self.setColumnWidth(0, label_width)
         width -= label_width
         base, remainder = divmod(width, self.columnCount() - 1)
         for column in range(1, self.columnCount()):
             self.setColumnWidth(column, base + int(column <= remainder))
+        self.resizeRowsToContents()
+        self.setFixedHeight(
+            self.horizontalHeader().sizeHint().height()
+            + self.verticalHeader().length()
+            + 2 * self.frameWidth()
+            + 6
+        )
 
 
 class WorkspacePages(QStackedWidget):
@@ -151,6 +169,7 @@ class WorkspacePages(QStackedWidget):
 class ImagePreview(QLabel):
     def __init__(self, text=""):
         super().__init__(text)
+        self.setWordWrap(True)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(140)

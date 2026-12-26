@@ -1,4 +1,4 @@
-"""统一选择本机或远程推理，保持深度重建接口一致。"""
+"""Route disparity requests through a common interface for local and remote inference."""
 
 from .inference_process import get_engine as get_local_engine
 from .remote import RemoteEngine
@@ -24,14 +24,16 @@ class InferenceRouter:
         algorithm="ffs",
     ):
         if algorithm not in ("ffs", "sgbm"):
-            raise ValueError("未知的深度算法。")
+            raise ValueError("Unknown stereo algorithm.")
         if location not in ("local", "remote"):
-            raise ValueError("推理位置必须为本机或远程服务器。")
+            raise ValueError("Choose local or remote inference.")
         self.engine.close()
         self.algorithm = algorithm
         if algorithm == "sgbm":
             if location != "local":
-                raise ValueError("SGBM 使用本机 CPU；远程服务仅支持 Fast-FoundationStereo。")
+                raise ValueError(
+                    "SGBM runs on the local CPU. Remote inference requires Fast-FoundationStereo."
+                )
             self.engine = OpenCVStereo(scale=scale)
             return
         self.engine = RemoteEngine(address, timeout) if location == "remote" else get_local_engine()

@@ -1,4 +1,4 @@
-"""在目标机器预编译模型并校验视差，生成 auto 使用的本机配置。"""
+"""Validate compiled disparity predictions and save a profile for automatic backend selection."""
 
 import argparse
 import json
@@ -43,12 +43,19 @@ def run_worker(backend, source, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pair", type=Path, help="包含已校正 left.png、right.png 的目录")
-    parser.add_argument("--calibration", type=Path, help="与输入图像尺寸匹配的 calibration.npz")
     parser.add_argument(
-        "--scale", type=float, default=1 / 3, help="相对于输入图像的缩放比例；已处理的图像可使用 1"
+        "--pair", type=Path, help="Directory containing rectified left.png and right.png"
     )
-    parser.add_argument("--near", type=float, default=0.3, help="最近距离，单位米")
+    parser.add_argument(
+        "--calibration", type=Path, help="Calibration NPZ matching the rectified input size"
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=1 / 3,
+        help="Input scale factor (use 1 for images already at inference size)",
+    )
+    parser.add_argument("--near", type=float, default=0.3, help="Minimum depth in meters")
     parser.add_argument("--worker", choices=["torch", "compile"], help=argparse.SUPPRESS)
     parser.add_argument("--input", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--output", type=Path, help=argparse.SUPPRESS)
@@ -57,9 +64,9 @@ def main():
         run_worker(args.worker, args.input, args.output)
         return
     if args.pair is None or args.calibration is None:
-        parser.error("必须提供 --pair 和 --calibration。")
+        parser.error("Both --pair and --calibration are required.")
     if not 0 < args.scale <= 1 or not 0.1 <= args.near < 50:
-        parser.error("要求 0 < scale ≤ 1 且 0.1 ≤ near < 50 m。")
+        parser.error("Expected 0 < scale <= 1 and 0.1 <= near < 50 m.")
     import numpy as np
 
     from stereo import core
@@ -72,14 +79,16 @@ def main():
     )
     target = compile_profile_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    # 两种执行方式分别启动进程，避免共享 CUDA 状态或同时占用模型显存。
+    # Run each backend separately to isolate CUDA state and avoid keeping two models in memory.
     with TemporaryDirectory(prefix="prepare-", dir=target.parent) as directory:
         directory = Path(directory)
         source = directory / "input.npz"
         np.savez(source, left=images[0], right=images[1], q=model["q"], near=args.near * 1000)
         results = {}
         for backend in ("torch", "compile"):
-            print(f"正在准备 {backend}；首次编译可能需要数分钟。", flush=True)
+            print(
+                f"Preparing {backend}. The first compilation may take several minutes.", flush=True
+            )
             output = directory / f"{backend}.npz"
             subprocess.run(
                 [
@@ -111,15 +120,17 @@ def main():
             "torch_version",
         ):
             if reference_info[key] != info[key]:
-                raise ValueError(f"两次执行配置不一致：{key}")
+                raise ValueError(f"Backend configurations differ for {key}")
         if info.get("compiled_graphs", 0) < 1 or not np.isfinite(candidate).all():
-            raise ValueError("未实际编译模型或输出存在非有限值，未启用配置。")
+            raise ValueError("Validation failed. Check compilation and output finiteness.")
         mask = (reference > 0) & (reference <= np.arange(reference.shape[1])[None, :])
         if not mask.any():
-            raise ValueError("没有可用于比较的有效视差，未启用配置。")
+            raise ValueError("No valid disparities available for comparison. Profile disabled.")
         median, p95 = np.percentile(np.abs(reference[mask] - candidate[mask]), [50, 95])
         if median > 0.25 or p95 > 1:
-            raise ValueError(f"输出差异超限：中位数 {median:.4f}，P95 {p95:.4f} 像素。")
+            raise ValueError(
+                f"Disparity error exceeds tolerance (median {median:.4f} px, P95 {p95:.4f} px)."
+            )
         width, height = info["input_size"]
         profile = dict(
             validated=True,
@@ -142,7 +153,7 @@ def main():
         temporary.replace(target)
         print(json.dumps(profile, indent=2), flush=True)
         print(
-            f"已生成本机验证配置：{target}。请重启服务；仅匹配该签名的 auto 请求采用 compile。",
+            f"Saved {target}. Restart the service to enable compilation for matching requests.",
             flush=True,
         )
 

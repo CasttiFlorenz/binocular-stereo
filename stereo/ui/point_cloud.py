@@ -1,4 +1,4 @@
-"""将 Open3D 原生窗口嵌入 Qt，并管理独立查看窗口。"""
+"""Embed the native Open3D viewer in Qt and manage detached windows."""
 
 import sys
 from pathlib import Path
@@ -38,10 +38,10 @@ class PointCloudView(QWidget):
         self.cloud_path = self.calibration_path = None
         self.container = self.native_window = None
         self.layout_box = QVBoxLayout(self)
-        self.message = QLabel("输出点云或打开已有 PLY 后，在此显示全部有效点。")
+        self.message = QLabel("Export a cloud or open a PLY to view all valid points.")
         self.message.setWordWrap(True)
         self.layout_box.addWidget(self.message)
-        self.open_button = QPushButton("单独窗口放大查看")
+        self.open_button = QPushButton("Open in separate window")
         self.open_button.setEnabled(False)
         self.open_button.clicked.connect(self.open_cloud)
         self.layout_box.addWidget(self.open_button)
@@ -57,7 +57,7 @@ class PointCloudView(QWidget):
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         process.readyReadStandardOutput.connect(lambda: self.read_log(process))
         process.errorOccurred.connect(
-            lambda _: self.message.setText("Open3D 启动失败：" + process.errorString())
+            lambda _: self.message.setText("Open3D failed to start: " + process.errorString())
         )
         process.finished.connect(lambda code, _: self.on_finished(process, code))
         return process
@@ -73,12 +73,14 @@ class PointCloudView(QWidget):
             self.poll.stop()
             self.remove_container()
         if code:
-            self.message.setText("Open3D 退出，可重新打开。详情：" + self.output_log[-1500:])
+            self.message.setText(
+                "Open3D closed. Reopen the viewer to retry. Details: " + self.output_log[-1500:]
+            )
 
     def start_process(self, process):
         args = ["-B", "-m", "stereo.point_cloud_viewer", "--cloud", str(self.cloud_path.resolve())]
         if sys.platform == "win32":
-            # 先在父窗口所在显示器创建查看器，减少多显示器 DPI 不同导致的缩放问题。
+            # Create the viewer on the parent monitor to avoid scaling errors across displays.
             import ctypes
             from ctypes import wintypes
 
@@ -99,14 +101,14 @@ class PointCloudView(QWidget):
         self.output_log = ""
         self.open_button.setEnabled(True)
         self.message.setText(
-            "正在载入完整点云… 左键旋转，Shift+左键平移，滚轮缩放；F/R 恢复正视角。"
+            "Loading geometry... Drag to rotate, Shift+drag to pan, scroll to zoom. F/R resets the view."
         )
         self.start_process(self.process)
         self.attempts = 0
         if sys.platform == "win32":
             self.poll.start()
         else:
-            self.message.setText("本平台使用独立 Open3D 窗口显示。")
+            self.message.setText("Open3D opens in a separate window on this platform.")
 
     def attach_window(self):
         self.attempts += 1
@@ -118,11 +120,14 @@ class PointCloudView(QWidget):
             self.container.setMinimumSize(240, 180)
             self.layout_box.insertWidget(1, self.container, 1)
             self.container.show()
-            self.message.setText("完整点云：左键旋转，Shift+左键平移，滚轮缩放；F/R 恢复正视角。")
+            self.message.setText(
+                "Drag to rotate, Shift+drag to pan, scroll to zoom. F/R resets the view."
+            )
         elif self.attempts >= 600:
             self.poll.stop()
             self.message.setText(
-                "内嵌窗口未就绪。可用“单独窗口放大查看”；详情：" + self.output_log[-1000:]
+                "Embedded view unavailable. Open a separate window. Details: "
+                + self.output_log[-1000:]
             )
 
     def open_cloud(self):
@@ -158,4 +163,4 @@ class PointCloudView(QWidget):
         self.close_viewer()
         self.cloud_path = self.calibration_path = None
         self.open_button.setEnabled(False)
-        self.message.setText("输出点云或打开已有 PLY 后，在此显示全部有效点。")
+        self.message.setText("Export a cloud or open a PLY to view all valid points.")
