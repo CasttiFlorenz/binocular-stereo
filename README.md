@@ -18,6 +18,20 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
+### Reconstruct the plush doll
+
+To view the result without a camera or GPU inference, choose **07 · Reconstruction → Open model...** and select [mesh_m.ply](captures/scans/model_5c634c39/mesh_m.ply). Select **Colored mesh → Original Color** to see the captured colors, or **Fused cloud** to inspect the [points](captures/scans/model_5c634c39/cloud_m.ply).
+
+![Tabletop reconstruction of the plush doll in Original Color](captures/scans/model_5c634c39/preview.png)
+
+To rebuild the model, set up [Fast-FoundationStereo](#fast-foundationstereo) with the `23-36-37` checkpoint. [Download stereo.avi from GitHub Releases (244 MB)](https://github.com/CasttiFlorenz/binocular-stereo/releases/download/v1.0.0/stereo.avi) and save it in `captures/videos/video_5bedf59f/` alongside the included [calibration](captures/videos/video_5bedf59f/calibration.npz) and [timestamps](captures/videos/video_5bedf59f/video.json). Keep all three filenames unchanged.
+
+1. **04 · Live Depth** — Select **Fast-FoundationStereo**, **Local**, **PyTorch**, **1/3 (Fast)** and **0.18–1.60 m**. Leave the camera closed. These settings produced 640 × 360 depth maps with 8 iterations and a maximum disparity of 384 px.
+2. **06 · Guided Capture** — Choose **Stereo video** and **Tabletop Reconstruction**. Set **Match tolerance** to **3 mm**, **Min. sharpness** to **20**, **Keyframe limit** to **150** and **Sample interval** to **0.95 s**. Click **Import and filter video...** and select `captures/videos/video_5bedf59f/stereo.avi`. The app detects the object automatically.
+3. **07 · Reconstruction** — Enable **Reuse cached keyframe depth**. Keep **Tabletop Reconstruction** and **3 mm** tolerance. Set **Fusion voxel** to **1 mm** and **Surface method** to **TSDF Fusion**, then click **Register and reconstruct**.
+
+The reference run evaluated 145 of 721 frames and retained 45 keyframes. The mesh contains 43,807 vertices and 86,706 triangles. Counts may vary slightly between runs. See [poses.json](captures/scans/model_5c634c39/poses.json) for camera poses and reconstruction settings.
+
 ### Try calibration without a camera
 
 1. **01 · Import pairs.** Load the 23 example pairs in [assets/left](assets/left) and [assets/right](assets/right). Each filename stem must occur once in each directory.
@@ -33,7 +47,7 @@ Live capture requires a synchronized USB stereo camera that outputs one side-by-
 4. **04 · Live depth.** Choose OpenCV SGBM for a CPU-only run. Start at 1/3 scale and 0.3–3 m. Both matchers support 1/3, 1/2, and full scale. The right preview reprojects left-camera depth, so occlusions can leave holes.
 5. **05 · Point cloud.** Export the last valid depth frame, reconstruct a raw pair, or open an existing PLY. Viewing a PLY requires no camera.
 6. **06 · Guided capture.** Save overlapping keyframes as you move around a rigid object, or record stereo video and select frames offline. See the [capture guide](docs/guided-capture.md).
-7. **07 · Object reconstruction.** Register at least three views. Inspect the fused cloud for misalignment before evaluating the mesh. Export either PLY or the complete result bundle.
+7. **07 · Reconstruction.** Register at least three views and choose Ball Pivoting or TSDF Fusion. Inspect the fused cloud for misalignment before evaluating the mesh. Export either PLY or the complete result bundle.
 
 ## Fast-FoundationStereo
 

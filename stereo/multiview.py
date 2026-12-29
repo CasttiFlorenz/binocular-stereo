@@ -118,7 +118,7 @@ def target_mask(image, seed=None):
     return ((mask & 1) == 1).astype(np.uint8) * 255
 
 
-def object_view(images, result, voxel, mask=None):
+def object_view(images, result, voxel, mask=None, *, scene=False, tracking_only=False):
     """Extract a target cloud and SIFT descriptors with valid 3D locations in meters."""
     import open3d as o3d
 
@@ -135,29 +135,38 @@ def object_view(images, result, voxel, mask=None):
         raise ValueError(
             "Too few valid object points. Check the depth range and use a contrasting background."
         )
-    cloud = o3d.geometry.PointCloud()
-    cloud.points = o3d.utility.Vector3dVector(xyz[keep] / 1000.0)
-    cloud.colors = o3d.utility.Vector3dVector(image[keep, ::-1] / 255.0)
-    cloud = cloud.voxel_down_sample(voxel)
-    if len(cloud.points) < 60:
-        raise ValueError("Too few points. Reduce the voxel size or move closer.")
-    cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(voxel * 5, 30))
-    cloud.orient_normals_towards_camera_location(np.zeros(3))
+
+    def make_cloud(selection, spacing):
+        cloud = o3d.geometry.PointCloud()
+        cloud.points = o3d.utility.Vector3dVector(xyz[selection] / 1000.0)
+        cloud.colors = o3d.utility.Vector3dVector(image[selection, ::-1] / 255.0)
+        cloud = cloud.voxel_down_sample(spacing)
+        if len(cloud.points) < 60:
+            raise ValueError("Too few points. Reduce the voxel size or move closer.")
+        cloud.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(spacing * 5, 30))
+        cloud.orient_normals_towards_camera_location(np.zeros(3))
+        return cloud
+
+    # A moving camera can use stationary surroundings, but only masked points enter fusion.
+    tracking = valid & np.isfinite(xyz).all(axis=2) if scene else keep
+    cloud = make_cloud(tracking, 0.02 if scene else voxel)
+    target = make_cloud(keep, voxel) if scene and not tracking_only else None
     keys, features = cv.SIFT_create(nfeatures=2500).detectAndCompute(
-        cv.cvtColor(image, cv.COLOR_BGR2GRAY), keep.astype(np.uint8) * 255
+        cv.cvtColor(image, cv.COLOR_BGR2GRAY), tracking.astype(np.uint8) * 255
     )
     if len(keys) < 8:
         raise ValueError("Too little texture. Capture overlapping views with distinct features.")
     pixels = np.rint([key.pt for key in keys]).astype(int)
     pixels[:, 0] = np.clip(pixels[:, 0], 0, w - 1)
     pixels[:, 1] = np.clip(pixels[:, 1], 0, h - 1)
-    good = keep[pixels[:, 1], pixels[:, 0]]
+    good = tracking[pixels[:, 1], pixels[:, 0]]
     if good.sum() < 8:
         raise ValueError("Fewer than 8 target features have valid depth.")
-    return cloud, xyz[pixels[good, 1], pixels[good, 0]] / 1000.0, features[good]
+    view = cloud, xyz[pixels[good, 1], pixels[good, 0]] / 1000.0, features[good]
+    return (*view, target) if target is not None else view
 
 
-def align(source, target, voxel):
+def align(source, target, voxel, tolerance=None):
     """Return the source-to-target rigid transform, or None if RANSAC or ICP rejects it."""
     import open3d as o3d
 
@@ -182,7 +191,7 @@ def align(source, target, voxel):
         points.append(cloud)
     ids = np.arange(len(pairs))
     corr = o3d.utility.Vector2iVector(np.column_stack((ids, ids)))
-    limit = max(0.006, voxel * 3)
+    limit = tolerance if tolerance is not None else max(0.006, voxel * 3)
     guess = reg.registration_ransac_based_on_correspondence(
         *points,
         corr,
@@ -215,11 +224,21 @@ def align(source, target, voxel):
     return refined.transformation
 
 
-def fuse(views, voxel, progress, sequence=False):
+def reference_indices(count, scene):
+    """Use the same bounded history during capture, resume and reconstruction."""
+    recent = list(range(max(0, count - 3), count))
+    if scene and count > 3:
+        anchors = list(range(10, count - 3, 10))[-4:]
+        return recent[::-1] + anchors[::-1] + [0]
+    return recent[::-1]
+
+
+def fuse(views, voxel, progress, sequence=False, *, scene=False, tolerance=None):
     """Optimize poses relative to the first view, then merge and downsample clouds in meters."""
     import open3d as o3d
 
     reg = o3d.pipelines.registration
+    limit = tolerance if tolerance is not None else max(0.006, voxel * 3)
     graph = reg.PoseGraph()
     slots = sorted(views)
     node_ids = {slot: index for index, slot in enumerate(slots)}
@@ -227,7 +246,9 @@ def fuse(views, voxel, progress, sequence=False):
     for index, i in enumerate(slots):
         # Link the three previous keyframes and try to close the loop at the first view.
         candidates = slots[max(0, index - 3) : index] if sequence else slots[:index]
-        if sequence and index > 3:
+        if sequence and scene:
+            candidates = [slots[k] for k in reference_indices(index, True)]
+        elif sequence and index > 3:
             candidates.insert(0, slots[0])
         for j in candidates:
             if not sequence:
@@ -237,7 +258,7 @@ def fuse(views, voxel, progress, sequence=False):
                 if layers != (3, 0) and (layers[0] - layers[1] > 1 or gap > 1):
                     continue
             progress(f"Aligning views {i + 1} and {j + 1}")
-            transform = align(views[i], views[j], voxel)
+            transform = align(views[i], views[j], voxel, limit)
             if transform is not None:
                 edges.append((i, j, transform))
     poses = {slots[0]: np.eye(4)}
@@ -261,7 +282,7 @@ def fuse(views, voxel, progress, sequence=False):
         graph.nodes.append(reg.PoseGraphNode(poses[slot]))
     for i, j, transform in edges:
         information = reg.get_information_matrix_from_point_clouds(
-            views[i][0], views[j][0], max(voxel * 3, 0.006), transform
+            views[i][0], views[j][0], limit, transform
         )
         graph.edges.append(
             reg.PoseGraphEdge(node_ids[i], node_ids[j], transform, information, (i, j) not in tree)
@@ -271,18 +292,94 @@ def fuse(views, voxel, progress, sequence=False):
         graph,
         reg.GlobalOptimizationLevenbergMarquardt(),
         reg.GlobalOptimizationConvergenceCriteria(),
-        reg.GlobalOptimizationOption(max_correspondence_distance=voxel * 3, reference_node=0),
+        reg.GlobalOptimizationOption(max_correspondence_distance=limit, reference_node=0),
     )
     merged = o3d.geometry.PointCloud()
     for slot, node in zip(slots, graph.nodes):
-        merged += views[slot][0].transform(node.pose)
+        merged += views[slot][3 if scene else 0].transform(node.pose)
     merged = merged.voxel_down_sample(voxel)
     merged, _ = merged.remove_statistical_outlier(16, 2.0)
     merged.normalize_normals()
     return merged, {str(i + 1): n.pose.tolist() for i, n in zip(slots, graph.nodes)}
 
 
-def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, use_cache=True):
+def integrate_surface(paths, poses, voxel, progress, single_object=False):
+    """Accumulate truncated signed distances along calibrated observation rays."""
+    import open3d as o3d
+    from scipy.ndimage import gaussian_filter
+    from scipy.spatial import cKDTree
+    from skimage.measure import marching_cubes
+
+    def samples():
+        for slot, path in paths.items():
+            pose = np.asarray(poses[str(slot + 1)])
+            with np.load(path) as data:
+                points = data["points"] @ pose[:3, :3].T + pose[:3, 3]
+                yield slot, points, data["colors"], pose[:3, 3]
+
+    bounds = np.array([np.percentile(p, [0.5, 99.5], axis=0) for _, p, _, _ in samples()])
+    low = bounds[:, 0].min(axis=0) - 10 * voxel
+    high = bounds[:, 1].max(axis=0) + 10 * voxel
+    shape = np.ceil((high - low) / voxel).astype(int)
+    if np.prod(shape.astype(float)) > 32000000:
+        raise ValueError("TSDF grid too large. Increase the fusion voxel or tighten the mask.")
+    field = np.zeros(shape, np.float32)
+    weights = np.zeros_like(field)
+    points, colors = [], []
+    for slot, p, rgb, camera in samples():
+        progress(f"Integrating view {slot + 1}")
+        # Bound the size of the color lookup and surface integration buffers.
+        stride = max(1, int(np.ceil(len(p) * len(paths) / 3000000)))
+        p = p[::stride]
+        points.append(p)
+        colors.append(rgb[::stride])
+        rays = p - camera
+        rays /= np.linalg.norm(rays, axis=1)[:, None]
+        grid = (p - low) / voxel
+        for step in range(-8, 9):
+            ids = np.rint(grid + rays * step).astype(int)
+            inside = ((ids >= 0) & (ids < shape)).all(axis=1)
+            index = tuple(ids[inside].T)
+            np.add.at(field, index, -step)
+            np.add.at(weights, index, 1)
+    gaussian_filter(field, 1.15, output=field)
+    gaussian_filter(weights, 1.15, output=weights)
+    # The zero crossing is unchanged by dividing by the positive accumulated weight.
+    try:
+        vertices, faces, _, _ = marching_cubes(field, 0, mask=weights > 0.5)
+    except (RuntimeError, ValueError) as error:
+        raise ValueError("No TSDF surface. Check depth overlap or increase voxel size.") from error
+    mesh = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(vertices * voxel + low),
+        o3d.utility.Vector3iVector(faces.copy()),
+    )
+    labels, counts, _ = mesh.cluster_connected_triangles()
+    if single_object:
+        mesh.remove_triangles_by_mask(np.asarray(labels) != np.argmax(counts))
+    else:
+        mesh.remove_triangles_by_mask(np.asarray(counts)[np.asarray(labels)] < max(counts) * 0.01)
+    mesh.remove_unreferenced_vertices()
+    mesh = mesh.filter_smooth_simple(2)
+    mesh.compute_vertex_normals()
+    tree = cKDTree(np.vstack(points))
+    rgb = np.vstack(colors)
+    vertices = np.asarray(mesh.vertices)
+    result = np.empty_like(vertices)
+    for start in range(0, len(vertices), 50000):
+        batch = vertices[start:start + 50000]
+        _, indices = tree.query(batch, k=min(8, len(rgb)))
+        result[start:start + len(batch)] = np.median(rgb[indices], axis=1) / 255
+    mesh.vertex_colors = o3d.utility.Vector3dVector(result)
+    cloud = o3d.geometry.PointCloud(mesh.vertices)
+    cloud.colors = mesh.vertex_colors
+    cloud.normals = mesh.vertex_normals
+    return cloud, mesh
+
+
+def rebuild(
+    folder, paths, model, engine, scale, depth_range, voxel, progress, use_cache=True,
+    *, scene=False, tolerance=None, table=False, fusion="bpa",
+):
     """Register at least three views and publish the cloud, mesh, and poses together."""
     if len(paths) < 3:
         raise ValueError("At least 3 overlapping stereo pairs are required.")
@@ -290,13 +387,16 @@ def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, u
 
     from .keyframes import load_frame_cache
 
-    views = {}
-    for slot, path in paths.items():
-        progress(f"Computing depth for view {len(views) + 1} of {len(paths)}")
+    from . import tabletop
+    from .reconstruction import depth_model
+
+    if fusion not in ("bpa", "tsdf"):
+        raise ValueError("Choose Ball Pivoting or TSDF Fusion.")
+
+    def load_view(slot, path):
         cached = (
             load_frame_cache(path, model, scale, depth_range, getattr(engine, "algorithm", None))
-            if use_cache
-            else None
+            if use_cache else None
         )
         if cached is None:
             raw = [core.read(path / name) for name in ("left.png", "right.png")]
@@ -304,16 +404,53 @@ def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, u
             result = core.reconstruct(images, scaled, *depth_range, engine=engine)
         else:
             images, result = cached
-        mask_file = path / "target_mask.png"
-        mask = cv.imread(str(mask_file), cv.IMREAD_GRAYSCALE) if mask_file.is_file() else None
-        try:
-            views[slot] = object_view(images, result, voxel, mask)
-        except ValueError as error:
-            raise ValueError(f"View {slot + 1}: {error}") from error
-    cloud, poses = fuse(views, voxel, progress, sequence=(folder / "sequence.json").is_file())
-    progress("Building a colored triangle mesh...")
-    radii = o3d.utility.DoubleVector([voxel * n for n in (1.5, 3, 5)])
-    mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(cloud, radii)
+        k = depth_model(model, images[0].shape[1::-1])["p_left"][:, :3]
+        if table:
+            previous = next(reversed(views.values()), None)
+            view, mask, _ = tabletop.extract(images[0], result, k, previous)
+        else:
+            file = path / "target_mask.png"
+            mask = cv.imread(str(file), cv.IMREAD_GRAYSCALE) if file.is_file() else None
+            if mask is None:
+                mask = target_mask(images[0])
+            mask = cv.resize(mask, result[3].shape[::-1], interpolation=cv.INTER_NEAREST)
+            view = object_view(images, result, voxel, mask, scene=scene)
+        if fusion == "tsdf":
+            # Spool only the masked RGB-D data so full-resolution scans stay bounded in RAM.
+            keep = result[3] & (mask > 0)
+            frames[slot] = Path(cache) / f"{slot}.npz"
+            np.savez(frames[slot], points=result[2][keep] / 1000, colors=images[0][keep, ::-1])
+        return view
+
+    frames = {}
+    views = {}
+    with TemporaryDirectory(dir=folder) as cache:
+        for slot, path in sorted(paths.items()):
+            progress(f"Preparing view {len(views) + 1} of {len(paths)}")
+            try:
+                views[slot] = load_view(slot, path)
+            except ValueError as error:
+                raise ValueError(f"View {slot + 1}: {error}") from error
+        if table:
+            poses = tabletop.register(views, tolerance or 0.003, progress)
+            if fusion == "bpa":
+                cloud = o3d.geometry.PointCloud()
+                for slot, view in views.items():
+                    transform = np.asarray(poses[str(slot + 1)]) @ np.linalg.inv(view.pose)
+                    cloud += view.cloud.transform(transform)
+                cloud = cloud.voxel_down_sample(voxel)
+                cloud.normalize_normals()
+        else:
+            cloud, poses = fuse(
+                views, voxel, progress, sequence=(folder / "sequence.json").is_file(),
+                scene=scene, tolerance=tolerance,
+            )
+        if fusion == "tsdf":
+            cloud, mesh = integrate_surface(frames, poses, voxel, progress, single_object=table)
+        else:
+            progress("Building a colored triangle mesh...")
+            radii = o3d.utility.DoubleVector([voxel * n for n in (1.5, 3, 5)])
+            mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(cloud, radii)
     output = folder / f"model_{uuid4().hex[:8]}"
     with TemporaryDirectory(dir=folder) as temp:
         stage = Path(temp) / "result"
@@ -327,6 +464,10 @@ def rebuild(folder, paths, model, engine, scale, depth_range, voxel, progress, u
         metadata = dict(
             poses=poses,
             voxel_m=voxel,
+            scene_tracking=scene,
+            tabletop=table,
+            fusion=fusion,
+            registration_tolerance_m=tolerance,
             scale=scale,
             depth_mm=depth_range,
             sources={str(i + 1): p.name for i, p in paths.items()},

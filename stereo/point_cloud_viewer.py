@@ -73,7 +73,8 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     scene.scene = rendering.Open3DScene(window.renderer)
     scene.scene.set_background(np.array([0.08, 0.09, 0.11, 1.0], dtype=np.float32))
     material = rendering.MaterialRecord()
-    material.shader = "defaultLit" if is_mesh else "defaultUnlit"
+    # Captured colors already include the lighting of the original scene.
+    material.shader = "defaultUnlit"
     material.point_size = 2.0
     material.sRGB_color = True
     # Keep all valid points visible during interaction.
@@ -98,6 +99,20 @@ def show_cloud(cloud_path, calibration_path, position=(-1, -1)):
     reset = gui.Button("Reset view (F / R)")
     reset.set_on_clicked(reset_camera)
     toolbar.add_child(reset)
+    if is_mesh:
+        shading = gui.Combobox()
+        shading.add_item("Original Color")
+        shading.add_item("Shaded")
+        shading.selected_index = 0
+
+        def change_shading(_name, index):
+            # Update only the material so the camera and geometry stay unchanged.
+            material.shader = "defaultLit" if index == 1 else "defaultUnlit"
+            scene.scene.modify_geometry_material("cloud", material)
+            scene.force_redraw()
+
+        shading.set_on_selection_changed(change_shading)
+        toolbar.add_child(shading)
     count = f"Triangles: {len(cloud.triangles):,}" if is_mesh else f"Points: {len(cloud.points):,}"
     toolbar.add_child(gui.Label(count))
     toolbar.add_stretch()

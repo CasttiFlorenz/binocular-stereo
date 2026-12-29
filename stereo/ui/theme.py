@@ -23,6 +23,15 @@ class LensMark(QWidget):
 
 STYLE = """
 QWidget { font: 14px "Segoe UI"; color: #272832; }
+/* Qt file dialogs inherit the app's dark text even on a dark system palette. */
+QFileDialog { background: #f1f2f5; }
+QFileDialog QAbstractItemView {
+ background: white; alternate-background-color: #f8f8fa; color: #272832;
+ selection-background-color: #394686; selection-color: white;
+}
+QFileDialog QAbstractItemView::item:hover:!selected { background: #e9ebfb; }
+QFileDialog QAbstractItemView::item:selected { background: #394686; color: white; }
+QFileDialog QLineEdit { selection-color: white; }
 #shell { background: #f1f2f5; }
 #bar, StepNavigation { background: #ffffff; border: none; outline: none; }
 StepNavigation::item { color: #454754; border-bottom: 3px solid transparent; }

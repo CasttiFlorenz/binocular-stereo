@@ -17,7 +17,8 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from ... import core, multiview
+from ... import core, multiview, tabletop
+from ...reconstruction import depth_model
 from ...inference import get_engine
 from ...keyframes import KeyframeSelector, inspect_target, load_frame_cache, save_frame_cache
 from ...video import StereoRecorder, video_timestamps
@@ -27,12 +28,63 @@ from ..workers import Task
 
 
 class ScanAutomation:
+    def add_registration_controls(self, form):
+        mode = ScrollSafeComboBox()
+        mode.addItems(["Object only", "Static scene", "Tabletop Reconstruction"])
+        form.addRow("Track using", mode)
+        tolerance = ScrollSafeDoubleSpinBox()
+        tolerance.setRange(1, 150)
+        tolerance.setDecimals(1)
+        tolerance.setSuffix(" mm")
+        tolerance.setValue(9)
+        tolerance.setToolTip("Maximum 3D match error. Larger values can admit false matches.")
+        form.addRow("Match tolerance", tolerance)
+        hint = self.text_row(form)
+
+        def describe(index):
+            if index == 2:
+                hint.setText(
+                    "Circle one fixed object on a light rectangular mat over a darker table. "
+                    "Keep the edges visible. Automatic mask. Depth limits are shared with step 04."
+                )
+                return
+            hint.setText(
+                "Move the camera around a fixed object. Static surroundings help align views. "
+                "Only the marked object is fused."
+                if index else "Use for a turntable or moving object. Only the marked region is tracked."
+            )
+
+        describe(0)
+        mode.currentIndexChanged.connect(describe)
+        if not hasattr(self, "tracking_mode"):
+            self.tracking_mode, self.match_limit = mode, tolerance
+            mode.currentIndexChanged.connect(lambda i: tolerance.setValue([9, 60, 3][i]))
+            tolerance.valueChanged.connect(self.reset_tracking)
+        else:
+            mode.currentIndexChanged.connect(self.tracking_mode.setCurrentIndex)
+            self.tracking_mode.currentIndexChanged.connect(mode.setCurrentIndex)
+            tolerance.valueChanged.connect(self.match_limit.setValue)
+            self.match_limit.valueChanged.connect(tolerance.setValue)
+            self.rebuild_tracking, self.rebuild_limit = mode, tolerance
+
+    @property
+    def tabletop_mode(self):
+        return self.tracking_mode.currentIndex() == 2
+
+    def reset_tracking(self, *_):
+        # Drop references collected under a different tracking region or distance gate.
+        self.scan_generation += 1
+        self.checked_frame = None
+        self.shutter.setEnabled(False)
+        self.selector = KeyframeSelector(
+            self.tracking_mode.currentIndex() == 1, self.match_limit.value() / 1000
+        )
+
     def build_scan_automation(self, form):
         self.scan_generation = 0
         self.scan_quality_task = None
         self.checked_frame = None
         self.mask_seed = None
-        self.selector = KeyframeSelector()
         self.last_checked_preview = None
         self.scan_check_time = 0.0
         self.recorder = None
@@ -48,6 +100,21 @@ class ScanAutomation:
         self.shutter = QPushButton("Save approved keyframe")
         self.shutter.clicked.connect(self.capture_checked_frame)
         form.addRow(self.shutter)
+        self.add_registration_controls(form)
+        self.tracking_mode.currentIndexChanged.connect(self.reset_tracking)
+        self.reset_tracking()
+        self.table_limits = []
+        for label, source in (("Near limit", self.live_options.near_choice),
+                              ("Far limit", self.live_options.far_choice)):
+            control = ScrollSafeDoubleSpinBox()
+            control.setRange(source.minimum(), source.maximum())
+            control.setSuffix(" m")
+            control.setSingleStep(0.01)
+            control.setValue(source.value())
+            control.valueChanged.connect(source.setValue)
+            source.valueChanged.connect(control.setValue)
+            form.addRow(label, control)
+            self.table_limits.append(control)
         self.quality_label = self.text_row(form)
         self.sharpness = ScrollSafeDoubleSpinBox()
         self.sharpness.setRange(0, 500)
@@ -98,7 +165,7 @@ class ScanAutomation:
         self.video_interval.setValue(0.5)
         self.video_interval.setSuffix(" s")
         self.video_interval.setToolTip(
-            "Controls offline sampling only. Lower the recording rate to reduce file size."
+            "Minimum time between candidates. Static scene and tabletop modes spread the keyframe budget over the video."
         )
         form.addRow("Sample interval", self.video_interval)
         self.video_import = QPushButton("Import and filter video...")
@@ -118,6 +185,11 @@ class ScanAutomation:
         opened = self.scan_camera is not None
         busy = opened or self.recorder is not None or self.scan_worker is not None
         legacy = bool(self.scan_views) and not (self.scan_dir / "sequence.json").exists()
+        for field in (self.tracking_mode, self.match_limit, self.rebuild_tracking, self.rebuild_limit):
+            field.setEnabled(not busy and self.scan_quality_task is None)
+        for control in self.table_limits:
+            self.scan_form.setRowVisible(control, self.tabletop_mode)
+            control.setEnabled(not busy)
         self.capture_mode.setEnabled(not busy)
         self.raw_recording_only.setEnabled(not busy)
         stopping = self.recorder is not None and self.recorder.stopping.is_set()
@@ -136,6 +208,7 @@ class ScanAutomation:
             panel.setVisible(not self.raw_only)
         for field in (self.mark_target, self.auto_keyframes, self.quality_label):
             self.scan_form.setRowVisible(field, not self.raw_only)
+        self.scan_form.setRowVisible(self.mark_target, not self.raw_only and not self.tabletop_mode)
         self.mark_target.setEnabled(opened and not legacy)
         self.auto_keyframes.setEnabled(not legacy)
         self.scan_form.setRowVisible(
@@ -148,20 +221,25 @@ class ScanAutomation:
             )
 
     def reset_scan_automation(self):
-        self.scan_generation += 1
-        self.checked_frame = None
         self.mask_seed = None
-        self.selector = KeyframeSelector()
+        self.reset_tracking()
         self.last_checked_preview = None
         with QSignalBlocker(self.auto_keyframes):
             self.auto_keyframes.setChecked(True)
         self.quality_label.setStyleSheet("")
-        self.quality_label.setText("Open the camera, mark the target, then move slowly around it.")
+        self.quality_label.setText(
+            "Automatic tabletop segmentation enabled." if self.tabletop_mode
+            else "Open the camera, mark the target, then move slowly around it."
+        )
 
     def ensure_sequence(self):
         self.scan_dir.mkdir(parents=True, exist_ok=True)
         (self.scan_dir / "sequence.json").write_text(
-            json.dumps({"mode": "keyframes", "version": 1}), encoding="utf-8"
+            json.dumps({
+                "mode": "keyframes", "version": 1,
+                "depth_mm": self.depth_settings,
+                "tabletop": self.tabletop_mode, "scene": self.selector.scene, "tolerance_mm": self.match_limit.value(),
+            }), encoding="utf-8"
         )
 
     def auto_capture_changed(self):
@@ -208,7 +286,8 @@ class ScanAutomation:
             or preview is self.last_checked_preview
         ):
             return
-        if self.mask_seed is None:
+        table = self.tabletop_mode
+        if self.mask_seed is None and not table:
             self.quality_label.setText("Mark the target, then move slowly around it.")
             return
         if monotonic() - self.scan_check_time < 1:
@@ -217,7 +296,11 @@ class ScanAutomation:
         self.scan_check_time = monotonic()
         pair, (images, result), _, timing = preview
         model, scale, limits = self.scan_model(), self.depth_scale, self.depth_settings
-        selector, seed, generation = self.selector, self.mask_seed.copy(), self.scan_generation
+        selector, generation = self.selector, self.scan_generation
+        seed = None if table else self.mask_seed.copy()
+        if table and not self.scan_views and not (self.scan_dir / "sequence.json").exists():
+            self.ensure_sequence()
+        intrinsic = depth_model(model, images[0].shape[1::-1])["p_left"][:, :3] if table else None
         folder, slot = self.scan_dir, max(self.scan_views, default=-1) + 1
         existing = dict(self.scan_views)
         automatic = self.auto_keyframes.isChecked()
@@ -230,23 +313,35 @@ class ScanAutomation:
             return
 
         def work():
-            if not selector.references and existing:
-                for path in list(existing.values())[-3:]:
+            if table and not selector.references and existing:
+                last = load_frame_cache(list(existing.values())[-1], model, scale, limits)
+                if last is None:
+                    raise ValueError("Restore the previous depth settings or start a new scan.")
+                selector.accept(tabletop.extract(last[0][0], last[1], intrinsic)[0])
+            if not table and not selector.references and existing:
+                paths = list(existing.values())
+                restored = {}
+                for index in multiview.reference_indices(len(paths), selector.scene):
+                    path = paths[index]
                     cached = load_frame_cache(
                         path, model, scale, limits, getattr(get_engine(), "algorithm", None)
                     )
                     mask_file = path / "target_mask.png"
-                    if cached is not None and mask_file.is_file():
-                        selector.accept(
-                            multiview.object_view(
-                                *cached, voxel, cv.imread(str(mask_file), cv.IMREAD_GRAYSCALE)
-                            )
+                    if cached is None or not mask_file.is_file():
+                        raise ValueError(
+                            "Missing reference cache. Restore depth settings or start a new scan."
                         )
-                if not selector.references:
-                    raise ValueError(
-                        "No matching depth cache. Restore the capture settings or start a new scan."
+                    restored[index] = multiview.object_view(
+                        *cached, voxel, cv.imread(str(mask_file), cv.IMREAD_GRAYSCALE),
+                        scene=selector.scene, tracking_only=True,
                     )
-            verdict = selector.assess(images, result, seed, voxel, sharpness)
+                selector.references = restored
+                selector.count = len(paths)
+            if table:
+                previous = next(iter(selector.references.values()), None)
+                verdict = tabletop.assess(images, result, intrinsic, previous, sharpness)
+            else:
+                verdict = selector.assess(images, result, seed, voxel, sharpness)
             data = dict(
                 pair=pair,
                 images=images,
@@ -302,7 +397,7 @@ class ScanAutomation:
         self.checked_frame = data if verdict["accepted"] else None
         color = "#147d37" if verdict["accepted"] else "#a56500"
         self.quality_label.setStyleSheet(f"color: {color};")
-        self.quality_label.setText(verdict["reason"] + f" Features: {verdict.get('features', 0)}")
+        self.quality_label.setText(verdict["reason"] + (f" Features: {verdict['features']}" if "features" in verdict else ""))
         shown = data["result"][-1].copy()
         shown[verdict["mask"] == 0] //= 4
         self.show_image(self.scan_depth[0], shown)
@@ -331,7 +426,7 @@ class ScanAutomation:
         )
         report = {
             key: verdict[key]
-            for key in ("accepted", "reason", "features", "sharpness", "foreground_fraction")
+            for key in ("accepted", "reason", "features", "sharpness", "foreground_fraction", "reference")
             if key in verdict
         }
         (shot / "quality.json").write_text(
@@ -474,24 +569,26 @@ class ScanAutomation:
                     "Use side-by-side video at the original calibration size, without borders or overlays."
                 )
             mid = first.shape[1] // 2
-            scale = self.depth_scale
-            image = core.prepare_depth(
-                core.rectify((first[:, :mid], first[:, mid:]), model), model, scale
-            )[0][0]
-            editor = TargetMaskDialog(image, self)
-            if editor.exec() != QDialog.DialogCode.Accepted:
-                return
+            table = self.tabletop_mode
+            if not table:
+                image = core.prepare_depth(
+                    core.rectify((first[:, :mid], first[:, mid:]), model), model, self.depth_scale
+                )[0][0]
+                editor = TargetMaskDialog(image, self)
+                if editor.exec() != QDialog.DialogCode.Accepted:
+                    return
             scale = self.apply_depth_options(model)
         except (ValueError, OSError, RuntimeError, cv.error) as error:
             self.status.setText(str(error))
             return
         self.new_scan()
         self.ensure_sequence()
-        self.mask_seed = editor.canvas.seed.copy()
-        seed, folder = self.mask_seed.copy(), self.scan_dir
+        self.mask_seed = None if table else editor.canvas.seed.copy()
+        seed, folder = self.mask_seed, self.scan_dir
         limits, voxel = self.depth_settings, self.voxel.value() / 1000
         limit, sharpness = self.keyframe_limit.value(), self.sharpness.value()
         interval, engine = self.video_interval.value(), get_engine()
+        scene, tolerance = self.selector.scene, self.selector.tolerance
         timestamps = video_timestamps(file)
         progress = QProgressDialog("Selecting video keyframes...", "Cancel", 0, 0, self)
         progress.setMinimumDuration(0)
@@ -501,7 +598,9 @@ class ScanAutomation:
             reader = cv.VideoCapture(str(file))
             fps = reader.get(cv.CAP_PROP_FPS)
             stride = max(1, round((fps if fps > 0 else 30) * interval))
-            selector = KeyframeSelector()
+            selector = KeyframeSelector(scene, tolerance)
+            # Reserve slots for the return leg instead of spending the limit on the first arc.
+            frames = int(reader.get(cv.CAP_PROP_FRAME_COUNT))
             reports = []
             index, saved, next_sample = 0, 0, 0.0
             try:
@@ -517,19 +616,38 @@ class ScanAutomation:
                         next_sample = timestamps[current] + interval
                     elif current % stride:
                         continue
+                    if (scene or table) and saved and frames > 1:
+                        fraction = (
+                            timestamps[current] / timestamps[-1]
+                            if timestamps and len(timestamps) == frames and current < frames
+                            else current / (frames - 1)
+                        )
+                        if saved >= 1 + int(fraction * limit):
+                            continue
                     if frame.shape != first.shape:
                         raise ValueError("Video frame dimensions changed.")
                     pair = (frame[:, :mid].copy(), frame[:, mid:].copy())
                     images, working = core.prepare_depth(core.rectify(pair, model), model, scale)
-                    inspection = inspect_target(images[0], seed, sharpness)
+                    if table:
+                        result = core.reconstruct(images, working, *limits, engine=engine)
+                        previous = next(iter(selector.references.values()), None)
+                        inspection = tabletop.assess(
+                            images, result, working["p_left"][:, :3], previous, sharpness
+                        )
+                    else:
+                        inspection = inspect_target(images[0], seed, sharpness)
                     verdict = inspection
-                    if inspection["candidate"]:
+                    if not table and inspection["candidate"]:
                         result = core.reconstruct(images, working, *limits, engine=engine)
                         verdict = selector.assess(
                             images, result, seed, voxel, sharpness, inspection=inspection
                         )
                     reports.append(
-                        dict(frame=current, accepted=verdict["accepted"], reason=verdict["reason"])
+                        dict(
+                            frame=current, accepted=verdict["accepted"], reason=verdict["reason"],
+                            features=verdict.get("features", 0), reference=verdict.get("reference"),
+                            tolerance_mm=tolerance * 1000, scene=scene, tabletop=table,
+                        )
                     )
                     if verdict["accepted"]:
                         data = dict(
@@ -556,9 +674,13 @@ class ScanAutomation:
             return saved
 
         def done(saved):
-            self.status.setText(
-                f"Selected {saved} keyframes. Step 07 requires at least 3. The video is unchanged."
-            )
+            if saved < 3:
+                self.status.setText(
+                    f"Only {saved} keyframes. Check the mask, tracking mode and match tolerance. "
+                    "See video_selection.json in the scan folder."
+                )
+            else:
+                self.status.setText(f"Selected {saved} keyframes. Continue to step 07.")
 
         self.run(work, done)
 

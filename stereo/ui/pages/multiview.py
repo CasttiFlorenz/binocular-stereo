@@ -1,5 +1,6 @@
 """Guide multiview capture and manage reconstruction results."""
 
+import json
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -95,11 +96,17 @@ class ScanPage(ScanAutomation):
         self.custom_depth = False
         self.rebuild_options.set_enabled(False)
         self.reuse_keyframe_depth.toggled.connect(self.toggle_depth_reuse)
+        self.add_registration_controls(form)
         self.voxel = ScrollSafeDoubleSpinBox()
         self.voxel.setRange(0.5, 20)
         self.voxel.setValue(3)
         self.voxel.setSuffix(" mm")
-        form.addRow("Voxel size", self.voxel)
+        form.addRow("Fusion voxel", self.voxel)
+        self.fusion = ScrollSafeComboBox()
+        self.fusion.addItem("Ball Pivoting", "bpa")
+        self.fusion.addItem("TSDF Fusion", "tsdf")
+        form.addRow("Surface method", self.fusion)
+        self.tracking_mode.currentIndexChanged.connect(self.tracking_changed)
         self.rebuild_button = self.button(form, "Register and reconstruct", self.start_rebuild)
         results = QGroupBox("Model files")
         sidebar.addRow(results)
@@ -122,6 +129,15 @@ class ScanPage(ScanAutomation):
         self.scan_message.connect(self.status.setText)
         self.new_scan()
 
+    def tracking_changed(self, index):
+        self.fusion.setCurrentIndex(int(index == 2))
+        self.voxel.setValue(1 if index == 2 else 3)
+        self.refresh_capture_mode()
+        if index == 2:
+            self.quality_label.setText("Automatic tabletop segmentation enabled.")
+        else:
+            self.quality_label.setText("Mark the target before checking live frames.")
+
     def new_scan(self):
         if self.scan_camera is not None:
             self.stop_scan_camera()
@@ -142,11 +158,27 @@ class ScanPage(ScanAutomation):
                     "This scan has no saved pairs. Start a new scan to capture keyframes."
                 )
             multiview.read_model(folder)
-        except (OSError, ValueError, KeyError, cv.error) as error:
+            sequence = folder / "sequence.json"
+            settings = json.loads(sequence.read_text(encoding="utf-8")) if sequence.exists() else {}
+            scene = bool(settings.get("scene", False))
+            tolerance = float(settings.get("tolerance_mm", 60 if scene else 9))
+            limits = settings.get("depth_mm") if settings.get("tabletop") else None
+            if limits is not None:
+                near, far = map(float, limits)
+                if not 100 <= near < far <= 50000:
+                    raise ValueError("Invalid saved depth limits.")
+        except (OSError, ValueError, KeyError, cv.error, TypeError, AttributeError) as error:
             self.status.setText(f"Cannot open scan: {error}")
             return
         self.stop_scan_camera()
         self.reset_scan_automation()
+        self.tracking_mode.setCurrentIndex(2 if settings.get("tabletop") else int(scene))
+        self.match_limit.setValue(tolerance)
+        if limits is not None:
+            self.table_limits[0].setValue(near / 1000)
+            self.table_limits[1].setValue(far / 1000)
+            if not self.custom_depth:
+                self.rebuild_options.copy_from(self.live_options)
         self.scan_dir, self.scan_views = folder, views
         self.refresh_scan_group()
 
@@ -326,6 +358,8 @@ class ScanPage(ScanAutomation):
         voxel = self.voxel.value() / 1000
         engine = get_engine()
         use_cache = self.reuse_keyframe_depth.isChecked()
+        scene, tolerance = self.selector.scene, self.selector.tolerance
+        table, fusion = self.tabletop_mode, self.fusion.currentData()
 
         def work():
             return multiview.rebuild(
@@ -337,7 +371,8 @@ class ScanPage(ScanAutomation):
                 limits,
                 voxel,
                 self.scan_message.emit,
-                use_cache=use_cache,
+                use_cache=use_cache, scene=scene, tolerance=tolerance,
+                table=table, fusion=fusion,
             )
 
         def done(result):

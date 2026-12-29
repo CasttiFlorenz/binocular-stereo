@@ -9,3 +9,6 @@
 *.txt text eol=lf
 *.svg text eol=lf
 *.png binary
+*.jpg binary
+*.ply binary
+*.npz binary

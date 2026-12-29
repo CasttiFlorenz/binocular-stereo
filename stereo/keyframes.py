@@ -83,14 +83,19 @@ def inspect_target(image, seed, sharpness=20.0):
 
 
 class KeyframeSelector:
-    """Keep the last three saved views as references. Assessment alone never advances the sequence."""
+    """Keep recent views and sparse scene anchors. Assessment alone never advances the sequence."""
 
-    def __init__(self):
-        self.references = []
+    def __init__(self, scene=False, tolerance=None):
+        self.scene = scene
+        self.tolerance = tolerance
+        self.references = {}
+        self.count = 0
 
     def accept(self, view):
-        self.references.append(view)
-        self.references = self.references[-3:]
+        self.references[self.count] = view
+        self.count += 1
+        indices = multiview.reference_indices(self.count, self.scene)
+        self.references = {i: self.references[i] for i in indices}
 
     def assess(self, images, result, seed, voxel=0.003, sharpness=20.0, *, inspection=None):
         """Accept the first usable view as an anchor and require later views to align and add motion."""
@@ -98,7 +103,9 @@ class KeyframeSelector:
         if not report["candidate"]:
             return report
         try:
-            view = multiview.object_view(images, result, voxel, report["mask"])
+            view = multiview.object_view(
+                images, result, voxel, report["mask"], scene=self.scene, tracking_only=True
+            )
         except ValueError as error:
             return dict(report, reason=str(error))
         report.update(view=view, features=len(view[1]))
@@ -108,19 +115,20 @@ class KeyframeSelector:
                 accepted=True,
                 reason="First reference accepted. No previous view to compare.",
             )
-        for reference in reversed(self.references):
-            transform = multiview.align(view, reference, voxel)
+        for index, reference in self.references.items():
+            transform = multiview.align(view, reference, voxel, self.tolerance)
             if transform is None:
                 continue
             angle = np.degrees(np.arccos(np.clip((np.trace(transform[:3, :3]) - 1) / 2, -1, 1)))
             distance = float(np.linalg.norm(transform[:3, 3]))
-            if angle < 4 and distance < 0.015:
+            if angle < 4 and distance < (0.10 if self.scene else 0.015):
                 return dict(report, reason="View already captured. Move slowly to a new angle.")
             return dict(
                 report,
                 accepted=True,
-                reason=f"Aligned. Rotation {angle:.1f} degrees, shift {distance * 1000:.0f} mm.",
+                reference=index + 1,
+                reason=f"Matched view {index + 1}. Rotation {angle:.1f} degrees, shift {distance * 1000:.0f} mm.",
             )
         return dict(
-            report, reason="No match with recent views. Move back toward the last accepted angle."
+            report, reason="No 3D match. Return to an overlapping view or check the tolerance."
         )

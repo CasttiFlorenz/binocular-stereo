@@ -33,13 +33,29 @@ Thumbs.db
 *~
 
 # Captured data and reconstruction outputs
-/captures/
 /reconstructions/
 /reconstruction_*/
 *.ply
 *.pcd
 *.npy
 *.npz
+
+# Keep the sample metadata and TSDF result. The video is a release asset.
+/captures/*
+!/captures/videos/
+/captures/videos/*
+!/captures/videos/video_5bedf59f/
+/captures/videos/video_5bedf59f/*
+!/captures/videos/video_5bedf59f/calibration.npz
+!/captures/videos/video_5bedf59f/video.json
+!/captures/scans/
+/captures/scans/*
+!/captures/scans/model_5c634c39/
+/captures/scans/model_5c634c39/*
+!/captures/scans/model_5c634c39/cloud_m.ply
+!/captures/scans/model_5c634c39/mesh_m.ply
+!/captures/scans/model_5c634c39/poses.json
+!/captures/scans/model_5c634c39/preview.png
 
 # External models and machine-specific build artifacts
 /third_party/
